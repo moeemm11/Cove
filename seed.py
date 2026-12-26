@@ -28,6 +28,8 @@ demo={
         {'account':'demo-everyday','date':day(1),'note':'Groceries','amount':-810,'category':'Everyday'},
         {'account':'demo-card','date':day(1),'note':'Dinner','amount':-235,'category':'Everyday'},
     ],
+    'goals':[],
+    'settlements':[],
     'checks':[],
     'base':{},
 }
@@ -55,6 +57,8 @@ personal={
         {'account':'test-card','date':day(5),'note':'TEST Dinner','amount':-145,'category':'Everyday'},
         {'account':'test-everyday','date':day(6),'note':'TEST Family support','amount':-1500,'category':'Family'},
     ],
+    'goals':[],
+    'settlements':[],
     'checks':[
         {'account':'test-everyday','date':today.isoformat(),'amount':20535},
     ],

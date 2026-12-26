@@ -29,6 +29,9 @@ def ensure_schema():
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT to_regclass('public.workspaces')")
         if cur.fetchone()[0]:
+            cur.execute((ROOT/'db'/'goals.sql').read_text())
+            cur.execute((ROOT/'db'/'settlements.sql').read_text())
+            conn.commit()
             return
         cur.execute((ROOT/'db'/'schema.sql').read_text())
         conn.commit()
@@ -44,19 +47,28 @@ def load_book(mode):
         row=cur.fetchone()
         if not row:
             raise ValueError('Workspace is missing')
-        book={'version':row['version'],'fx':{},'accounts':[],'tx':[],'plans':[],'checks':[],'base':{}}
+        book={'version':row['version'],'fx':{},'accounts':[],'tx':[],'plans':[],'goals':[],'settlements':[],'checks':[],'base':{}}
         cur.execute('SELECT currency,aed_per_unit FROM fx_rates WHERE workspace_id=%s',(mode,))
         for rate in cur.fetchall():
             book['fx'][rate['currency']]=money(rate['aed_per_unit'])
         cur.execute('SELECT id,name,currency,opening FROM accounts WHERE workspace_id=%s ORDER BY name',(mode,))
         for account in cur.fetchall():
             book['accounts'].append({'id':account['id'],'name':account['name'],'currency':account['currency'],'opening':money(account['opening'])})
-        cur.execute('SELECT account_id,date,description,amount,category FROM transactions WHERE workspace_id=%s ORDER BY date,description',(mode,))
+        cur.execute('SELECT account_id,date,description,amount,category,settle FROM transactions WHERE workspace_id=%s ORDER BY date,description',(mode,))
         for tx in cur.fetchall():
-            book['tx'].append({'account':tx['account_id'],'date':tx['date'].isoformat(),'note':tx['description'],'amount':money(tx['amount']),'category':tx['category']})
+            item={'account':tx['account_id'],'date':tx['date'].isoformat(),'note':tx['description'],'amount':money(tx['amount']),'category':tx['category']}
+            if tx['settle']:
+                item['settle']=tx['settle']
+            book['tx'].append(item)
         cur.execute('SELECT category,amount,currency,start_month,once FROM plans WHERE workspace_id=%s ORDER BY start_month,category',(mode,))
         for plan in cur.fetchall():
             book['plans'].append({'category':plan['category'],'amount':money(plan['amount']),'currency':plan['currency'],'start':plan['start_month'].strip(),'once':plan['once']})
+        cur.execute('SELECT id,name,target,currency,due_month,saved,monthly,account_id,note,done FROM goals WHERE workspace_id=%s ORDER BY due_month,name',(mode,))
+        for goal in cur.fetchall():
+            book['goals'].append({'id':goal['id'],'name':goal['name'],'target':money(goal['target']),'currency':goal['currency'],'due':goal['due_month'].strip(),'saved':money(goal['saved']),'monthly':money(goal['monthly']),'account':goal['account_id'] or '','note':goal['note'] or '','done':bool(goal['done'])})
+        cur.execute('SELECT id,category,month,planned,paid,currency,account_id,date,final,post_account_id,post_amount FROM settlements WHERE workspace_id=%s ORDER BY month,category',(mode,))
+        for item in cur.fetchall():
+            book['settlements'].append({'id':item['id'],'category':item['category'],'month':item['month'].strip(),'planned':money(item['planned']),'paid':money(item['paid']),'currency':item['currency'],'account':item['account_id'],'date':item['date'].isoformat(),'final':bool(item['final']),'postAccount':item['post_account_id'] or '','postAmount':money(item['post_amount'] or 0)})
         cur.execute('SELECT account_id,date,amount FROM checkpoints WHERE workspace_id=%s ORDER BY date',(mode,))
         for check in cur.fetchall():
             book['checks'].append({'account':check['account_id'],'date':check['date'].isoformat(),'amount':money(check['amount'])})
@@ -82,6 +94,8 @@ def save_book(mode,book):
         cur.execute('DELETE FROM checkpoints WHERE workspace_id=%s',(mode,))
         cur.execute('DELETE FROM transactions WHERE workspace_id=%s',(mode,))
         cur.execute('DELETE FROM plans WHERE workspace_id=%s',(mode,))
+        cur.execute('DELETE FROM goals WHERE workspace_id=%s',(mode,))
+        cur.execute('DELETE FROM settlements WHERE workspace_id=%s',(mode,))
         cur.execute('DELETE FROM accounts WHERE workspace_id=%s',(mode,))
         cur.execute('DELETE FROM fx_rates WHERE workspace_id=%s',(mode,))
         for currency in FX:
@@ -91,9 +105,23 @@ def save_book(mode,book):
         for tx in book.get('tx') or []:
             if tx.get('account') not in ids:
                 raise ValueError('Transaction account is missing')
-            cur.execute('INSERT INTO transactions (workspace_id,account_id,date,description,amount,category) VALUES (%s,%s,%s,%s,%s,%s)',(mode,tx['account'],tx['date'],tx['note'],tx['amount'],tx['category']))
+            cur.execute('INSERT INTO transactions (workspace_id,account_id,date,description,amount,category,settle) VALUES (%s,%s,%s,%s,%s,%s,%s)',(mode,tx['account'],tx['date'],tx['note'],tx['amount'],tx['category'],tx.get('settle')))
         for plan in book.get('plans') or []:
             cur.execute('INSERT INTO plans (workspace_id,category,amount,currency,start_month,once) VALUES (%s,%s,%s,%s,%s,%s)',(mode,plan['category'],plan['amount'],plan['currency'],plan['start'],bool(plan['once'])))
+        for goal in book.get('goals') or []:
+            account=goal.get('account') or None
+            if account and account not in ids:
+                raise ValueError('Goal account is missing')
+            if not goal.get('id') or not str(goal.get('name') or '').strip() or float(goal.get('target') or 0)<=0:
+                raise ValueError('Invalid goal')
+            cur.execute('INSERT INTO goals (id,workspace_id,name,target,currency,due_month,saved,monthly,account_id,note,done) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(goal['id'],mode,goal['name'],goal['target'],goal['currency'],goal['due'],goal['saved'],goal['monthly'],account,goal.get('note') or '',bool(goal.get('done'))))
+        for item in book.get('settlements') or []:
+            if item.get('account') not in ids:
+                raise ValueError('Settlement account is missing')
+            post=item.get('postAccount') or None
+            if post and post not in ids:
+                raise ValueError('Settlement posting account is missing')
+            cur.execute('INSERT INTO settlements (id,workspace_id,category,month,planned,paid,currency,account_id,date,final,post_account_id,post_amount) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(item['id'],mode,item['category'],item['month'],item['planned'],item['paid'],item['currency'],item['account'],item['date'],bool(item.get('final')),post,item.get('postAmount') or 0))
         for check in book.get('checks') or []:
             if check.get('account') not in ids:
                 raise ValueError('Checkpoint account is missing')

@@ -1,0 +1,661 @@
+import {useEffect,useMemo,useRef,useState} from 'react'
+import {applySettlement,balance,checkBackup,goalProgress,iso,month,parse,parseSetup,planCost,planTotal,ready,report,settleGap,settlementOf,setupTemplates,shift,spend,today} from '../model.js'
+import {loadBook,loadRates,saveBook} from './api.js'
+
+const horizons=[[3,'3 months'],[6,'6 months'],[12,'1 year'],[24,'2 years'],[36,'3 years'],[60,'5 years']]
+const pages=[
+  ['overview','Overview'],
+  ['accounts','Accounts'],
+  ['activity','Activity'],
+  ['analytics','Analytics'],
+  ['plan','Monthly plan'],
+  ['goals','Goals'],
+  ['forecast','Forecast'],
+  ['reconcile','Reconcile'],
+  ['data','Data & rates']
+]
+const num=n=>Number(n).toLocaleString('en-US',{maximumFractionDigits:2})
+const label=m=>new Date(m+'-01T12:00').toLocaleDateString('en-GB',{month:'short',year:'2-digit'})
+const download=(name,text,type)=>{
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([text],{type}))
+  a.download=name
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+}
+
+export default function App(){
+  const [mode,setMode]=useState(localStorage.coveMode||'demo')
+  const [book,setBook]=useState(null)
+  const [page,setPage]=useState('overview')
+  const [unit,setUnit]=useState('AED')
+  const [query,setQuery]=useState('')
+  const [rateNote,setRateNote]=useState('')
+  const [error,setError]=useState('')
+  const [modal,setModal]=useState(null)
+  const [busy,setBusy]=useState(false)
+  const [horizon,setHorizon]=useState(12)
+  const [history,setHistory]=useState('')
+
+  useEffect(()=>{
+    localStorage.removeItem('cove-demo')
+    localStorage.removeItem('cove-personal')
+  },[])
+
+  useEffect(()=>{
+    let live=true
+    setError('')
+    setBook(null)
+    loadBook(mode).then(async next=>{
+      if(!live)return
+      setBook(ready(next))
+      try{
+        const rates=await loadRates()
+        if(!live)return
+        const changed=['SGD','EGP','USD'].some(k=>next.fx[k]!==rates.fx[k])
+        const updated=ready({...next,fx:rates.fx})
+        setBook(updated)
+        setRateNote(rates.updated?('Updated '+rates.updated):'Live rates')
+        if(changed){
+          try{setBook(await saveBook(mode,updated))}
+          catch{setRateNote((rates.updated?('Updated '+rates.updated):'Live rates')+' · not saved')}
+        }
+      }catch{
+        if(live)setRateNote('Using last saved rates. Live update failed.')
+      }
+    }).catch(err=>{if(live)setError(err.message||'Could not load Cove data from Neon.')})
+    return()=>{live=false}
+  },[mode])
+
+  const cash=v=>book?unit+' '+num(v/book.fx[unit]):'—'
+  const account=id=>book?.accounts.find(a=>a.id===id)
+  const view=useMemo(()=>book?report(book,12):null,[book])
+  const forecast=useMemo(()=>book?report(book,horizon):null,[book,horizon])
+  const q=query.trim().toLowerCase()
+  const match=(...parts)=>!q||parts.some(p=>String(p||'').toLowerCase().includes(q))
+
+  async function persist(next,close=true){
+    setBusy(true)
+    try{
+      const saved=ready(await saveBook(mode,next))
+      setBook(saved)
+      if(close)setModal(null)
+      try{
+        const rates=await loadRates()
+        const changed=['SGD','EGP','USD'].some(k=>saved.fx[k]!==rates.fx[k])
+        const updated=ready({...saved,fx:rates.fx})
+        setBook(updated)
+        setRateNote(rates.updated?('Updated '+rates.updated):'Live rates')
+        if(changed)setBook(ready(await saveBook(mode,updated)))
+      }catch{
+        setRateNote('Using last saved rates. Live update failed.')
+      }
+    }catch(err){
+      alert(err.message||'Changes were not saved.')
+      const fresh=await loadBook(mode).catch(()=>null)
+      if(fresh)setBook(ready(fresh))
+    }finally{setBusy(false)}
+  }
+
+  async function refreshRates(){
+    if(!book)return
+    try{
+      const rates=await loadRates()
+      const updated={...book,fx:rates.fx}
+      setRateNote(rates.updated?('Updated '+rates.updated):'Live rates')
+      await persist(updated,false)
+    }catch{
+      setRateNote('Using last saved rates. Live update failed.')
+    }
+  }
+
+  function switchMode(){
+    const next=mode==='demo'?'personal':'demo'
+    localStorage.coveMode=next
+    setMode(next)
+    setPage('overview')
+  }
+
+  if(error)return <div className="boot">{error}</div>
+  if(!book||!view)return <div className="boot">Loading Neon workspace…</div>
+
+  const {assets,debt,months}=view
+  const now=months[0], last=months[11]
+  const flex=now.rows.find(r=>r.k==='everyday')
+  const left=flex?flex.spent-flex.target:0
+  const days=new Date(+month.slice(0,4),+month.slice(5),0).getDate()-Number(today.slice(-2))+1
+  const estimate=planCost(book), nextMonth=planCost(book,shift(1))
+
+  return <div className="shell">
+    <aside>
+      <div className="brand">
+        <span className="mark">C</span>
+        <div>
+          <strong>Cove</strong>
+          <small>Neon database</small>
+        </div>
+      </div>
+      <label className="search">
+        <span>⌕</span>
+        <input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search…"/>
+      </label>
+      <nav>
+        <p>Books</p>
+        {pages.map(([id,title])=><button key={id} className={page===id?'active':''} onClick={()=>setPage(id)}>{title}</button>)}
+      </nav>
+      <button className="switch" onClick={switchMode}>{mode==='demo'?'Open my finances →':'View demo'}</button>
+    </aside>
+    <div className="workspace">
+      <header className="top">
+        <div>
+          <small>{mode==='demo'?'SAMPLE DATA':'MY FINANCES'} / {today}</small>
+          <h1>{pages.find(p=>p[0]===page)[1]}</h1>
+        </div>
+        <div className="tools">
+          <select aria-label="Display currency" value={unit} onChange={e=>setUnit(e.target.value)}>
+            {Object.keys(book.fx).map(code=><option key={code}>{code}</option>)}
+          </select>
+          <button onClick={()=>download('Cove-'+mode+'-'+today+'.json',JSON.stringify(book),'application/json')}>Export</button>
+          {page==='overview'&&<button className="primary" onClick={()=>setModal({type:'tx'})}>＋ Transaction</button>}
+          {page==='accounts'&&<button className="primary" onClick={()=>setModal({type:'account'})}>＋ Account</button>}
+          {page==='activity'&&<><button onClick={()=>book.accounts.length?setModal({type:'import'}):alert('Add an account first.')}>Import CSV</button><button className="primary" onClick={()=>book.accounts.length?setModal({type:'tx'}):alert('Add an account first.')}>＋ Transaction</button></>}
+          {page==='plan'&&<button className="primary" onClick={()=>setModal({type:'plan'})}>＋ Plan item</button>}
+          {page==='goals'&&<button className="primary" onClick={()=>setModal({type:'goal'})}>＋ Goal</button>}
+          {page==='forecast'&&<button onClick={()=>{const next={...book,base:{...book.base}};for(const r of forecast.months)next.base[r.m]??=r.close;persist(next)}}>Save baseline</button>}
+          {page==='reconcile'&&<button className="primary" onClick={()=>book.accounts.length?setModal({type:'check'}):alert('Add an account first.')}>Confirm balance</button>}
+        </div>
+      </header>
+      <div className="banner">{mode==='demo'?'Demo workspace • Loaded from Neon.':'Personal workspace • Loaded from Neon.'}</div>
+
+      {page==='overview'&&<>
+        <section className="kpis overview">
+          <article><small>Net balance · {unit}</small><b>{num((assets-debt)/book.fx[unit])}</b></article>
+          <article><small>Assets</small><b>{cash(assets)}</b></article>
+          <article><small>Liabilities</small><b>{cash(debt)}</b></article>
+          <article><small>Everyday left</small><b>{flex&&flex.target<0?cash(Math.abs(left))+' '+(left<0?'over':'left'):'—'}</b></article>
+          <article><small>Month-end balance</small><b>{cash(now.close)}</b></article>
+        </section>
+        <section className="chart-card">
+          <div className="chart-head">
+            <div><small>12-month outlook</small><strong>{cash(last.close)}</strong></div>
+            <span>{label(months[0].m)} – {label(last.m)}</span>
+          </div>
+          <Chart months={months} cash={cash} base={book.base}/>
+        </section>
+        <Panel title="Accounts" action={<button onClick={()=>setPage('accounts')}>All</button>}>
+          <AccountTiles book={book} accounts={book.accounts.filter(a=>match(a.name,a.currency))} cash={cash} onOpen={()=>setPage('accounts')}/>
+        </Panel>
+        <Panel title="Goals" action={<button onClick={()=>setPage('goals')}>All</button>}>
+          <GoalCards book={book} goals={(book.goals||[]).filter(g=>!g.done&&match(g.name,g.note))} cash={cash} onOpen={()=>setPage('goals')}/>
+        </Panel>
+        <Panel title="This month" action={<button onClick={()=>setPage('plan')}>Plan</button>}>
+          <Rows items={[
+            {key:'income',title:'Income',value:cash(now.income)},
+            {key:'spend',title:'Spending',value:cash(now.expense)},
+            {key:'save',title:'Expected savings',value:cash(now.net)},
+            {key:'daily',title:'Daily allowance',value:flex&&flex.target<0?cash(Math.max(0,left)/days)+' · '+days+' days':'Add Everyday plan'}
+          ]}/>
+        </Panel>
+      </>}
+
+      {page==='accounts'&&<>
+        <Panel title="Account balances" note="Tile size follows the converted balance magnitude, including negative accounts. Open a tile to see its history, including planned-payment surplus or shortfall.">
+          <AccountTiles book={book} accounts={book.accounts.filter(a=>match(a.name,a.currency))} cash={cash} onOpen={a=>setHistory(a.id)} actions={a=>{
+            const i=book.accounts.indexOf(a)
+            return <span className="tile-actions"><button onClick={e=>{e.stopPropagation();setHistory(a.id)}}>History</button><button onClick={e=>{e.stopPropagation();setModal({type:'account',index:i})}}>Edit</button><button onClick={e=>{e.stopPropagation();removeItem('accounts',i)}}>Remove</button></span>
+          }}/>
+        </Panel>
+        {history&&<AccountHistory book={book} account={account(history)} cash={cash} onClose={()=>setHistory('')}/>}
+      </>}
+
+      {page==='activity'&&<Panel title="All transactions" note="Positive for income, negative for spending. Use Transfer on both sides of account moves and card repayments.">
+        <Table heads={['Date','Account','Description','Category','Amount','']} rows={book.tx.map((t,i)=>({t,i})).filter(({t})=>match(t.date,account(t.account)?.name,t.note,t.category)).sort((a,b)=>b.t.date.localeCompare(a.t.date)).map(({t,i})=>[
+          t.date,account(t.account)?.name,t.note,t.category,account(t.account)?.currency+' '+num(t.amount),
+          <span key={i}><button onClick={()=>setModal({type:'tx',index:i})}>Edit</button><button onClick={()=>removeItem('tx',i)}>Remove</button></span>
+        ])}/>
+      </Panel>}
+
+      {page==='analytics'&&<Analytics book={book} cash={cash} query={query}/>}
+
+      {page==='plan'&&<>
+        <section className="kpis">
+          <article><small>Estimated monthly cost</small><b>{cash(estimate.monthly)}</b></article>
+          <article><small>Planned monthly income</small><b>{cash(estimate.monthlyIncome)}</b></article>
+          <article><small>Planned monthly leftover</small><b>{cash(estimate.monthlyNet)}</b></article>
+          <article><small>This month cost</small><b>{cash(estimate.cost)}</b></article>
+          <article><small>Next month cost</small><b>{cash(nextMonth.cost)}</b></article>
+        </section>
+        <Panel title={'Budget · '+label(month)} note="Planned amounts stay pending until you finalize. Confirm payment records the actual amount and can still be edited. Finalize posts the payment. If the paid amount differs from the plan, choose an account for the surplus or shortfall.">
+          <Table heads={['Category','Plan','Actual','Pending','Paid','Status','']} rows={now.rows.filter(r=>match(r.k)).map(r=>{
+            const name=book.plans.find(p=>p.category.toLowerCase()===r.k)?.category||r.k
+            const planned=book.plans.some(p=>p.category.toLowerCase()===r.k)
+            const item=settlementOf(book,name)
+            return [name,cash(r.target),cash(r.spent),cash(r.left),item?cash((r.target<0?-1:1)*item.paid*book.fx[item.currency]):'—',item?(item.final?'Finalized':'Confirmed'):planned?'Open':'—',
+              <span key={name}>{planned&&!item&&<button onClick={()=>setModal({type:'pay',category:name})}>Confirm payment</button>}{item&&!item.final&&<><button onClick={()=>setModal({type:'pay',category:name})}>Edit</button><button onClick={()=>setModal({type:'finalize',category:name})}>Finalize</button></>}</span>]
+          })}/>
+        </Panel>
+        <Panel title="Goal contributions" note="Active goals add the monthly contribution until the month before purchase. The purchase itself is counted in the target month.">
+          <Table heads={['Goal','Due','Monthly','Target','Saved']} rows={(book.goals||[]).filter(g=>!g.done&&match(g.name,g.note)).map(g=>{
+            const p=goalProgress(book,g)
+            return [g.name,g.due,cash(p.monthly),cash(p.target),cash(p.saved)]
+          })}/>
+        </Panel>
+        <Panel title="Recurring items & one-off plans">
+          <Table heads={['Category','Starts','Repeat','Amount','']} rows={book.plans.filter(p=>match(p.category,p.currency,p.start)).map(p=>{
+            const i=book.plans.indexOf(p)
+            return [p.category,p.start,p.once?'Once':'Monthly',p.currency+' '+num(p.amount),<span key={i}><button onClick={()=>setModal({type:'plan',index:i})}>Edit</button><button onClick={()=>removeItem('plans',i)}>Remove</button></span>]
+          })}/>
+        </Panel>
+      </>}
+
+      {page==='goals'&&<>
+        <section className="kpis four">
+          <article><small>Active goals</small><b>{(book.goals||[]).filter(g=>!g.done).length}</b></article>
+          <article><small>Still to save</small><b>{cash((book.goals||[]).filter(g=>!g.done).reduce((v,g)=>v+goalProgress(book,g).left,0))}</b></article>
+          <article><small>Monthly contributions</small><b>{cash((book.goals||[]).filter(g=>!g.done).reduce((v,g)=>v+goalProgress(book,g).monthly,0))}</b></article>
+          <article><small>Next purchase</small><b>{(()=>{const next=(book.goals||[]).filter(g=>!g.done).sort((a,b)=>a.due.localeCompare(b.due))[0];return next?label(next.due):'—'})()}</b></article>
+        </section>
+        <Panel title="Planning goals" note="Add a purchase such as a car, with the target, amount already saved, monthly contribution and target month. Contributions reduce planned leftover. The forecast spends the target in the due month, using money already in your balances. Mark a goal done after you record the purchase.">
+          <GoalCards book={book} goals={(book.goals||[]).filter(g=>match(g.name,g.note,g.due))} cash={cash} actions={g=>{
+            const i=book.goals.indexOf(g)
+            return <span className="goal-actions"><button onClick={()=>setModal({type:'goal',index:i})}>Edit</button><button onClick={()=>persist({...book,goals:book.goals.map((item,j)=>j===i?{...item,done:!item.done}:item)})}>{g.done?'Reopen':'Done'}</button><button onClick={()=>removeItem('goals',i)}>Remove</button></span>
+          }}/>
+        </Panel>
+      </>}
+
+      {page==='forecast'&&<>
+        <section className="chart-card">
+          <div className="chart-head">
+            <div><small>Projected net balance · {horizons.find(h=>h[0]===horizon)[1]}</small><strong>{cash(forecast.months[forecast.months.length-1].close)}</strong></div>
+            <div className="horizons">{horizons.map(([count,title])=><button key={count} className={horizon===count?'active':''} onClick={()=>setHorizon(count)}>{title}</button>)}</div>
+          </div>
+          <Chart key={horizon} months={forecast.months} cash={cash} base={book.base}/>
+        </section>
+        <Panel title="Forecast" note="Closing starts from today’s balance plus pending items. Future months use the full plan. Active goals spend their target in the due month. Hover a chart point to see that month’s numbers. Baselines preserve the first saved AED estimate per month.">
+          <Table heads={['Month','Income','Spending','Net flow','Closing','Baseline']} rows={forecast.months.map(r=>[label(r.m),cash(r.income),cash(r.expense),cash(r.net),cash(r.close),book.base[r.m]==null?'—':cash(book.base[r.m])])}/>
+        </Panel>
+      </>}
+
+      {page==='reconcile'&&<Panel title="Balance history" note="Confirm the end-of-day balance, including all activity through that date. Earlier imports update category totals without moving the confirmed balance.">
+        <Table heads={['Through','Account','Calculated','Confirmed','Gap','']} rows={book.checks.filter(c=>match(c.date,account(c.account)?.name)).map(c=>{
+          const i=book.checks.indexOf(c), a=account(c.account), v=balance(book,a,c.date,true)
+          return [c.date,a.name+' · '+a.currency,num(v),num(c.amount),num(c.amount-v),<button key={i} onClick={()=>removeItem('checks',i)}>Remove</button>]
+        })}/>
+      </Panel>}
+
+      {page==='data'&&<>
+        <Panel title="Conversion rates" note={'Live rates in AED per unit'+(rateNote?' · '+rateNote:'')+'. If the live update fails, Cove keeps the last saved rates.'} action={<button onClick={refreshRates}>Refresh live rates</button>}>
+          <Table heads={['Currency','AED']} rows={Object.entries(book.fx).map(([k,v])=>[k,v])}/>
+        </Panel>
+        <Panel title="Setup templates" note="Download the CSV templates, replace the example rows with your figures, then import the filled copies. Import replaces the active workspace." action={<><button onClick={()=>{for(const [name,text] of Object.entries(setupTemplates))download(name,text,'text/csv')}}>Download templates</button><button className="primary" onClick={()=>setModal({type:'setup'})}>Import setup</button></>}>
+          <p className="note">Keep the header row. Store personal files outside this project.</p>
+        </Panel>
+        <Panel title="Backups" note="The active workspace is loaded from Neon. Export JSON if you want a private offline copy. Restoring replaces only the active workspace." action={<button onClick={()=>setModal({type:'restore'})}>Restore JSON</button>}>
+          <p className="note">JSON backups remain unencrypted.</p>
+        </Panel>
+      </>}
+    </div>
+    {modal&&<Editor modal={modal} book={book} busy={busy} onClose={()=>setModal(null)} onSave={persist} onReview={setModal}/>}
+  </div>
+
+  function removeItem(list,i){
+    if(list==='accounts'&&[...book.tx,...book.checks].some(t=>t.account===book.accounts[i].id))return alert('Remove linked transactions and confirmations first.')
+    if(list==='accounts'&&(book.goals||[]).some(g=>g.account===book.accounts[i].id))return alert('Unlink this account from goals first.')
+    if(list==='accounts'&&(book.settlements||[]).some(v=>v.account===book.accounts[i].id||v.postAccount===book.accounts[i].id))return alert('Remove linked planned payments first.')
+    if(!confirm('Remove this entry?'))return
+    persist({...book,[list]:book[list].filter((_,j)=>j!==i)})
+  }
+}
+
+const periods=[['month','This month'],['last','Last month'],['3','3 months'],['6','6 months'],['year','This year'],['custom','Custom']]
+const endOfMonth=m=>iso(new Date(+m.slice(0,4),+m.slice(5),0))
+function periodRange(id){
+  if(id==='last'){const m=shift(-1);return [m+'-01',endOfMonth(m)]}
+  if(id==='3')return [shift(-2)+'-01',today]
+  if(id==='6')return [shift(-5)+'-01',today]
+  if(id==='year')return [today.slice(0,4)+'-01-01',today]
+  return [month+'-01',today]
+}
+function monthChoices(book){
+  const first=[month,...book.tx.map(t=>t.date.slice(0,7))].sort()[0]
+  const start=first<shift(-11)?first:shift(-11)
+  const out=[]
+  for(let m=start;m<=month;m=shift(1,m))out.push(m)
+  return out
+}
+function Analytics({book,cash,query}){
+  const [period,setPeriod]=useState('month')
+  const [[from,to],setRange]=useState(periodRange('month'))
+  const [category,setCategory]=useState('')
+  const [account,setAccount]=useState('')
+  const [monthA,setMonthA]=useState(shift(-1))
+  const [monthB,setMonthB]=useState(month)
+  const q=query.trim().toLowerCase()
+  const match=(...parts)=>!q||parts.some(p=>String(p||'').toLowerCase().includes(q))
+  const categories=[...new Set([...book.tx,...book.plans].map(x=>x.category).filter(c=>c&&c.toLowerCase()!=='transfer'))].sort((a,b)=>a.localeCompare(b))
+  const months=monthChoices(book)
+  const view=useMemo(()=>spend(book,from,to,category,account),[book,from,to,category,account])
+  const left=useMemo(()=>spend(book,monthA+'-01',endOfMonth(monthA),category,account),[book,monthA,category,account])
+  const right=useMemo(()=>spend(book,monthB+'-01',endOfMonth(monthB),category,account),[book,monthB,category,account])
+  const span=Math.max(1,(+to.slice(0,4)-+from.slice(0,4))*12+(+to.slice(5,7)-+from.slice(5,7))+1)
+  const cats=[...new Set([...left.byCategory,...right.byCategory].map(r=>r.k.toLowerCase()))]
+  const accs=[...new Set([...left.byAccount,...right.byAccount].map(r=>r.id))]
+  function choose(id){
+    setPeriod(id)
+    if(id!=='custom')setRange(periodRange(id))
+  }
+  function changeFrom(value){setPeriod('custom');setRange([value,to<value?value:to])}
+  function changeTo(value){setPeriod('custom');setRange([from>value?value:from,value>today?today:value])}
+  return <>
+    <section className="panel">
+      <header><h2>Spending filters</h2></header>
+      <p className="note">Spending uses recorded expenses only. Income and Transfer entries are left out. Amounts follow the display currency and current rates.</p>
+      <div className="horizons">{periods.map(([id,title])=><button key={id} className={period===id?'active':''} onClick={()=>choose(id)}>{title}</button>)}</div>
+      <div className="filters">
+        <label>From<input type="date" max={today} value={from} onChange={e=>changeFrom(e.target.value)}/></label>
+        <label>To<input type="date" max={today} value={to} onChange={e=>changeTo(e.target.value)}/></label>
+        <label>Category<select value={category} onChange={e=>setCategory(e.target.value)}><option value="">All categories</option>{categories.map(c=><option key={c}>{c}</option>)}</select></label>
+        <label>Account<select value={account} onChange={e=>setAccount(e.target.value)}><option value="">All accounts</option>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label>
+      </div>
+    </section>
+    <section className="kpis four">
+      <article><small>Spending · {from} to {to}</small><b>{cash(view.total)}</b></article>
+      <article><small>Transactions</small><b>{view.count}</b></article>
+      <article><small>Categories</small><b>{view.byCategory.length}</b></article>
+      <article><small>Average / month</small><b>{cash(view.total/span)}</b></article>
+    </section>
+    <div className="split">
+      <Panel title="By category"><Bars items={view.byCategory.filter(r=>match(r.k))} total={view.total} cash={cash}/></Panel>
+      <Panel title="By account"><Bars items={view.byAccount.filter(r=>match(r.k))} total={view.total} cash={cash}/></Panel>
+    </div>
+    <Panel title="Compare months" note="Pick two months to compare totals, categories and accounts. The category and account filters above still apply.">
+      <div className="filters">
+        <label>Month A<select value={monthA} onChange={e=>setMonthA(e.target.value)}>{months.map(m=><option key={m} value={m}>{label(m)}</option>)}</select></label>
+        <label>Month B<select value={monthB} onChange={e=>setMonthB(e.target.value)}>{months.map(m=><option key={m} value={m}>{label(m)}</option>)}</select></label>
+      </div>
+      <section className="kpis four">
+        <article><small>{label(monthA)}</small><b>{cash(left.total)}</b></article>
+        <article><small>{label(monthB)}</small><b>{cash(right.total)}</b></article>
+        <article><small>Change</small><b>{cash(right.total-left.total)}</b></article>
+        <article><small>Change %</small><b>{left.total?num((right.total-left.total)/left.total*100)+'%':'—'}</b></article>
+      </section>
+      <div className="split">
+        <Table heads={['Category',label(monthA),label(monthB),'Change']} rows={cats.filter(k=>match(k)).map(k=>{
+          const a=left.byCategory.find(r=>r.k.toLowerCase()===k)?.v||0,b=right.byCategory.find(r=>r.k.toLowerCase()===k)?.v||0
+          return [left.byCategory.find(r=>r.k.toLowerCase()===k)?.k||right.byCategory.find(r=>r.k.toLowerCase()===k)?.k,cash(a),cash(b),cash(b-a)]
+        })}/>
+        <Table heads={['Account',label(monthA),label(monthB),'Change']} rows={accs.filter(id=>match(book.accounts.find(a=>a.id===id)?.name)).map(id=>{
+          const a=left.byAccount.find(r=>r.id===id)?.v||0,b=right.byAccount.find(r=>r.id===id)?.v||0
+          return [book.accounts.find(x=>x.id===id)?.name,cash(a),cash(b),cash(b-a)]
+        })}/>
+      </div>
+    </Panel>
+    <Panel title="Spending in this period">
+      <Table heads={['Date','Account','Description','Category','Amount']} rows={view.rows.filter(t=>match(t.date,t.name,t.note,t.category)).sort((a,b)=>b.date.localeCompare(a.date)).map(t=>[t.date,t.name,t.note,t.category,cash(t.aed)])}/>
+    </Panel>
+  </>
+}
+function Bars({items,total,cash}){
+  const [hover,setHover]=useState(null)
+  if(!items.length)return <p className="note">No spending in this selection.</p>
+  const peak=Math.max(...items.map(i=>i.v),1)
+  return <div className="bars">{items.map(item=><div className={'bar'+(hover===item.k?' on':'')} key={item.k} onMouseEnter={()=>setHover(item.k)} onMouseLeave={()=>setHover(null)}>
+    <span>{item.k}<small>{item.n} · {total?num(item.v/total*100):0}%</small></span>
+    <i style={{width:(item.v/peak*100)+'%'}}/>
+    <b>{cash(item.v)}</b>
+  </div>)}</div>
+}
+function GoalCards({book,goals,cash,onOpen,actions}){
+  if(!goals.length)return <p className="note">No goals yet.</p>
+  return <div className="goals">{goals.map(g=>{
+    const p=goalProgress(book,g), account=book.accounts.find(a=>a.id===g.account)
+    return <article className={'goal'+(g.done?' done':'')} key={g.id} onClick={()=>onOpen?.(g)}>
+      <small>{g.done?'Done':p.onTrack?'On track':'Behind'} · {label(g.due)}</small>
+      <strong>{g.name}</strong>
+      <b>{cash(p.saved)} <span>of {cash(p.target)}</span></b>
+      <i><em style={{width:p.pct+'%'}}/></i>
+      <span>{cash(p.left)} left · {cash(p.need)} / month needed · {cash(p.monthly)} planned</span>
+      {account&&<span>Saved in {account.name}</span>}
+      {g.note&&<em>{g.note}</em>}
+      {actions?.(g)}
+    </article>
+  })}</div>
+}
+function AccountHistory({book,account,cash,onClose}){
+  if(!account)return null
+  const rows=[
+    ...book.tx.filter(t=>t.account===account.id).map(t=>({date:t.date,kind:t.note,detail:t.category,amount:t.amount})),
+    ...book.checks.filter(c=>c.account===account.id).map(c=>({date:c.date,kind:'Balance confirmed',detail:'Checkpoint',amount:c.amount}))
+  ].sort((a,b)=>b.date.localeCompare(a.date))
+  return <Panel title={account.name+' history'} note="Payments, checkpoints, and surplus or shortfall from planned items. Surplus and shortfall lines name the plan and month." action={<button onClick={onClose}>Close</button>}>
+    <Table heads={['Date','Entry','Detail','Amount']} rows={rows.map(r=>[r.date,r.kind,r.detail,r.amount==null?'—':account.currency+' '+num(r.amount)])}/>
+  </Panel>
+}
+function Panel({title,note,action,children}){
+  return <section className="panel">
+    <header><h2>{title}</h2>{action}</header>
+    {note&&<p className="note">{note}</p>}
+    {children}
+  </section>
+}
+function tileWeight(book,account){
+  return Math.sqrt(Math.abs(balance(book,account)*book.fx[account.currency]))+1
+}
+function squarify(items,x,y,w,h){
+  if(!items.length||w<=0||h<=0)return []
+  const total=items.reduce((v,item)=>v+item.value,0)||1
+  const scaled=items.map(item=>({...item,value:item.value/total*w*h}))
+  const placed=[]
+  let row=[], rest=scaled, cx=x, cy=y, cw=w, ch=h
+  const side=()=>Math.min(cw,ch)
+  const worst=(list,sum)=>{
+    const max=Math.max(...list.map(i=>i.value)), min=Math.min(...list.map(i=>i.value)), s2=sum*sum, side2=side()**2
+    return Math.max(side2*max/s2, s2/(side2*min))
+  }
+  const flush=()=>{
+    const sum=row.reduce((v,item)=>v+item.value,0)
+    if(cw>=ch){
+      const rowW=sum/ch
+      let oy=cy
+      for(const item of row){
+        const ih=item.value/rowW
+        placed.push({...item,x:cx,y:oy,w:rowW,h:ih})
+        oy+=ih
+      }
+      cx+=rowW; cw-=rowW
+    }else{
+      const rowH=sum/cw
+      let ox=cx
+      for(const item of row){
+        const iw=item.value/rowH
+        placed.push({...item,x:ox,y:cy,w:iw,h:rowH})
+        ox+=iw
+      }
+      cy+=rowH; ch-=rowH
+    }
+    row=[]
+  }
+  while(rest.length){
+    const next=rest[0], sum=row.reduce((v,item)=>v+item.value,0)
+    if(!row.length||worst(row,sum)>=worst([...row,next],sum+next.value)){
+      row.push(next); rest=rest.slice(1)
+    }else flush()
+  }
+  if(row.length)flush()
+  return placed
+}
+function AccountTiles({book,accounts,cash,onOpen,actions}){
+  const ref=useRef(null)
+  const [box,setBox]=useState({w:960,h:380})
+  useEffect(()=>{
+    const el=ref.current
+    if(!el)return
+    const measure=()=>setBox({w:el.clientWidth,h:Math.max(360,Math.min(560,Math.round(el.clientWidth*0.48)))})
+    measure()
+    const ro=new ResizeObserver(measure)
+    ro.observe(el)
+    return()=>ro.disconnect()
+  },[accounts.length])
+  const layout=useMemo(()=>{
+    const weights=accounts.map(a=>tileWeight(book,a))
+    const peak=Math.max(...weights,1)
+    const items=accounts.map((a,i)=>({account:a,value:Math.max(weights[i],peak*0.2)})).sort((a,b)=>b.value-a.value)
+    return squarify(items,0,0,box.w,box.h)
+  },[accounts,book,box])
+  if(!accounts.length)return <p className="note">No entries yet.</p>
+  return <div className="tiles mosaic" ref={ref} style={{height:box.h}}>{layout.map(rect=>{
+    const a=rect.account, native=balance(book,a), compact=rect.w<150||rect.h<118
+    return <article className={'tile'+(native<0?' debt':'')+(compact?' compact':'')} key={a.id} tabIndex={0} style={{left:rect.x+5,top:rect.y+5,width:Math.max(0,rect.w-10),height:Math.max(0,rect.h-10)}} onClick={()=>onOpen?.(a)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onOpen?.(a)}}}>
+      <small>{a.currency}{native<0?' · liability':' · asset'}</small>
+      <strong>{a.name}</strong>
+      <b>{a.currency} {num(native)}</b>
+      <span>{cash(native*book.fx[a.currency])}</span>
+      {!compact&&<em>Opening {a.currency} {num(a.opening)}</em>}
+      {actions?.(a)}
+    </article>
+  })}</div>
+}
+function Rows({items}){
+  return <div className="rows">{items.length?items.map(item=><div className="row" key={item.key}><span>{item.title}{item.meta&&<small>{item.meta}</small>}</span><b>{item.value}</b></div>):<p className="note">No entries yet.</p>}</div>
+}
+function Table({heads,rows}){
+  return <div className="scroll"><table><thead><tr>{heads.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.length?rows.map((row,i)=><tr key={i}>{row.map((cell,j)=><td key={j}>{cell}</td>)}</tr>):<tr><td colSpan={heads.length}>No entries yet.</td></tr>}</tbody></table></div>
+}
+function Chart({months,cash,base={}}){
+  const [hover,setHover]=useState(null)
+  const values=months.map(r=>r.close), min=Math.min(...values), span=Math.max(...values)-min||1
+  const step=months.length>1?642/(months.length-1):0
+  const points=values.map((v,i)=>[24+i*step,150-110*(v-min)/span])
+  const labelEvery=months.length<=12?1:Math.ceil(months.length/8)
+  const active=hover==null?null:months[hover]
+  function nearest(e){
+    const box=e.currentTarget.getBoundingClientRect()
+    const x=(e.clientX-box.left)/box.width*690
+    let best=0,dist=Infinity
+    points.forEach((p,i)=>{const d=Math.abs(p[0]-x);if(d<dist){dist=d;best=i}})
+    setHover(best)
+  }
+  return <div className="chart-wrap" onMouseLeave={()=>setHover(null)}>
+    <svg className="chart" viewBox="0 0 690 190" role="img" aria-label="Projected month-end balances" onMouseMove={nearest}>
+      {[30,85,140].map(y=><path key={y} d={'M16 '+y+'h658'} />)}
+      <polyline points={points.map(p=>p.join(',')).join(' ')} />
+      {points.map(([x,y],i)=><g key={months[i].m}>
+        <circle className="hit" cx={x} cy={y} r="12" onMouseEnter={()=>setHover(i)} onFocus={()=>setHover(i)} tabIndex={0}/>
+        <circle className={hover===i?'on':''} cx={x} cy={y} r={hover===i?5.5:3.5}/>
+        {(i%labelEvery===0||i===months.length-1)&&<text x={x} y="178">{label(months[i].m)}</text>}
+      </g>)}
+    </svg>
+    {active&&<div className="chart-tip" style={{left:(points[hover][0]/690*100)+'%',top:(points[hover][1]/190*100)+'%'}}>
+      <strong>{label(active.m)}</strong>
+      <span>Income {cash(active.income)}</span>
+      <span>Spending {cash(active.expense)}</span>
+      <span>Net flow {cash(active.net)}</span>
+      <span>Closing {cash(active.close)}</span>
+      <span>Baseline {base[active.m]==null?'—':cash(base[active.m])}</span>
+    </div>}
+  </div>
+}
+
+function Editor({modal,book,busy,onClose,onSave,onReview}){
+  const current=modal.index==null?{}:(modal.type==='account'?book.accounts:modal.type==='tx'?book.tx:modal.type==='plan'?book.plans:modal.type==='goal'?book.goals:book.checks)[modal.index]||{}
+  const [formError,setFormError]=useState('')
+  const [review,setReview]=useState(null)
+  const title={account:current.id?'Edit account':'Account',tx:modal.index==null?'Transaction':'Edit transaction',plan:modal.index==null?'Plan item':'Edit plan item',goal:current.id?'Edit goal':'Goal',pay:modal.type==='pay'&&settlementOf(book,modal.category)?'Edit payment':'Confirm payment',finalize:'Finalize payment',check:'Confirm closing balance',import:'Import activity',setup:'Import setup',restore:'Restore backup',review:'Review import'}[modal.type]
+
+  async function submit(e){
+    e.preventDefault()
+    const data=Object.fromEntries(new FormData(e.target))
+    try{
+      if(modal.type==='restore'){
+        const x=ready(JSON.parse(await data.file.text()))
+        if(!checkBackup(x))throw Error('Invalid backup')
+        if(confirm('Replace the entire workspace?'))await onSave(x)
+        return
+      }
+      if(modal.type==='setup'){
+        const files=await Promise.all([...e.target.elements.files.files].map(async file=>({name:file.name,text:await file.text()})))
+        const next=parseSetup(files)
+        if(!checkBackup(next))throw Error('Imported data is incomplete.')
+        if(confirm('Replace the entire workspace with '+next.accounts.length+' accounts, '+next.plans.length+' plans and '+next.tx.length+' transactions?'))await onSave(next)
+        return
+      }
+      if(modal.type==='import'){
+        const rows=parse(await data.file.text(),data.account,book.tx)
+        setReview(rows)
+        onReview({type:'review',rows,account:data.account})
+        return
+      }
+      if(modal.type==='review'){
+        const next={...book,tx:[...book.tx]}
+        modal.rows.forEach((row,j)=>{if(data['r'+j])next.tx.push(row.t)})
+        await onSave(next)
+        return
+      }
+      for(const k in data){if(typeof data[k]==='string')data[k]=data[k].trim()}
+      if(modal.type==='goal'){
+        if(!data.name||!data.currency||!data.due||data.target===''||data.saved===''||data.monthly==='')throw Error('Complete the goal name, target, currency, saved amount, monthly contribution and target month.')
+        if(+data.target<=0||+data.saved<0||+data.monthly<0)throw Error('Use a positive target and zero or more for saved and monthly amounts.')
+      }else if(modal.type==='pay'){
+        if(data.paid===''||+data.paid<0||!data.account||!data.date)throw Error('Enter the amount paid, account and date.')
+      }else if(modal.type==='finalize'){
+        const item=settlementOf(book,modal.category)
+        if(!item)throw Error('Confirm the payment first.')
+        if(settleGap(book,item).kind!=='match'&&!data.postAccount)throw Error('Choose the account for the surplus or shortfall.')
+      }else for(const k in data){if(data[k]===''||data[k]==null)throw Error('Complete all fields.')}
+      const next=structuredClone(ready(book))
+      if(modal.type==='account'){
+        const item={id:current.id||crypto.randomUUID(),name:data.name,currency:current.currency||data.currency,opening:+data.opening}
+        if(modal.index==null)next.accounts.push(item);else next.accounts[modal.index]=item
+      }else if(modal.type==='plan'){
+        if(data.category.toLowerCase()==='transfer')throw Error('Transfers are excluded from plans.')
+        const item={category:data.category,currency:data.currency,amount:+data.amount,start:data.start,once:data.once==='yes'}
+        if(modal.index==null)next.plans.push(item);else next.plans[modal.index]=item
+      }else if(modal.type==='goal'){
+        const item={id:current.id||crypto.randomUUID(),name:data.name,target:+data.target,currency:data.currency,due:data.due,saved:+data.saved,monthly:+data.monthly,account:data.account||'',note:data.note||'',done:data.done==='yes'}
+        if(modal.index==null)next.goals.push(item);else next.goals[modal.index]=item
+      }else if(modal.type==='pay'){
+        const plan=planTotal(book,modal.category), existing=settlementOf(next,modal.category)
+        if(existing?.final)throw Error('This payment is already finalized.')
+        const item={id:existing?.id||crypto.randomUUID(),category:modal.category,month,planned:plan.amount,paid:+data.paid,currency:plan.currency,account:data.account,date:data.date,final:false,postAccount:'',postAmount:0}
+        if(existing)next.settlements[next.settlements.indexOf(existing)]=item;else next.settlements.push(item)
+      }else if(modal.type==='finalize'){
+        const item=settlementOf(next,modal.category)
+        await onSave(applySettlement(next,item.id,data.postAccount||''))
+        return
+      }else if(modal.type==='check'){
+        if(book.checks.some(c=>c.date===data.date&&c.account===data.account&&book.checks.indexOf(c)!==modal.index))throw Error('Remove the existing confirmation for that date first.')
+        const item={account:data.account,date:data.date,amount:+data.amount}
+        if(modal.index==null)next.checks.push(item);else next.checks[modal.index]=item
+      }else{
+        if(data.category.toLowerCase()==='transfer')data.category='Transfer'
+        const item={account:data.account,date:data.date,note:data.note,category:data.category,amount:+data.amount}
+        if(modal.index==null)next.tx.push(item);else next.tx[modal.index]=item
+      }
+      await onSave(next)
+    }catch(err){setFormError(err.message)}
+  }
+
+  const shown=modal.type==='review'?modal:null
+  return <div className="overlay" onClick={onClose}>
+    <form className="dialog" onClick={e=>e.stopPropagation()} onSubmit={submit}>
+      <header><h2>{title}</h2><button type="button" onClick={onClose}>×</button></header>
+      {modal.type==='account'&&<><label>Account name<input required name="name" defaultValue={current.name||''}/></label>{current.id?<p className="note">Currency · {current.currency}</p>:<label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label>}<label>Opening balance (negative for debt)<input required name="opening" type="number" step=".01" defaultValue={current.opening??0}/></label></>}
+      {modal.type==='tx'&&<><AccountSelect book={book} value={current.account}/><label>Date<input required name="date" type="date" max={today} defaultValue={current.date||today}/></label><label>Description<input required name="note" defaultValue={current.note||''}/></label><label>Category<input required name="category" defaultValue={current.category||''} list="cats"/></label><label>Amount (+ income / − expense)<input required name="amount" type="number" step=".01" defaultValue={current.amount??''}/></label></>}
+      {modal.type==='plan'&&<><label>Category<input required name="category" defaultValue={current.category||''}/></label><label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label><label>Amount<input required name="amount" type="number" step=".01" defaultValue={current.amount??''}/></label><label>Starting month<input required name="start" type="month" defaultValue={current.start||month}/></label><label>Frequency<select name="once" defaultValue={current.once?'yes':'no'}><option value="no">Monthly</option><option value="yes">One time</option></select></label></>}
+      {modal.type==='goal'&&<><label>Goal name<input required name="name" defaultValue={current.name||''} placeholder="Purchase a car"/></label><label>Target amount<input required name="target" type="number" step=".01" min="0.01" defaultValue={current.target??''}/></label><label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label><label>Already saved<input required name="saved" type="number" step=".01" min="0" defaultValue={current.saved??0}/></label><label>Monthly contribution<input required name="monthly" type="number" step=".01" min="0" defaultValue={current.monthly??0}/></label><label>Target month<input required name="due" type="month" defaultValue={current.due||shift(6)}/></label><label>Saved in account<select name="account" defaultValue={current.account||''}><option value="">Not linked</option>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>Details<textarea name="note" rows="3" defaultValue={current.note||''} placeholder="Make, model, deposit, fees…"/></label>{current.id&&<label>Status<select name="done" defaultValue={current.done?'yes':'no'}><option value="no">Active</option><option value="yes">Done</option></select></label>}</>}
+      {modal.type==='pay'&&(()=>{const item=settlementOf(book,modal.category), plan=planTotal(book,modal.category);return <><p className="note">{modal.category} · planned {plan.currency} {num(Math.abs(plan.amount))}. This stays editable until you finalize.</p><label>Amount paid<input required name="paid" type="number" step=".01" min="0" defaultValue={item?.paid??''}/></label><AccountSelect book={book} value={item?.account}/><label>Date<input required name="date" type="date" max={today} defaultValue={item?.date||today}/></label></>})()}
+      {modal.type==='finalize'&&(()=>{const item=settlementOf(book,modal.category), gap=settleGap(book,item);return <><p className="note">{modal.category} · planned {num(Math.abs(gap.plan.amount))} · paid {num(item.paid)}. {gap.kind==='match'?'The amounts match.':gap.kind==='surplus'?'Surplus '+num(Math.abs(gap.extra))+' AED will be posted to the account you choose.':'Shortfall '+num(Math.abs(gap.extra))+' AED will be posted to the account you choose.'}</p>{gap.kind!=='match'&&<label>Post {gap.kind} to<select required name="postAccount" defaultValue="">{<option value="">Choose account</option>}{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label>}</>})()}
+      {modal.type==='check'&&<><AccountSelect book={book} value={current.account}/><label>Date<input required name="date" type="date" max={today} defaultValue={current.date||today}/></label><label>Confirmed balance<input required name="amount" type="number" step=".01" defaultValue={current.amount??''}/></label></>}
+      {modal.type==='import'&&<><AccountSelect book={book}/><p className="note">CSV header</p><code>date,description,amount,category</code><p className="note">Use YYYY-MM-DD and signed amounts in the account currency.</p><label>Statement<input required name="file" type="file" accept=".csv,text/csv"/></label></>}
+      {modal.type==='setup'&&<><p className="note">Select the filled CSV copies: accounts is required. Rates, plans, activity and checkpoints are optional.</p><label>Setup CSV files<input required name="files" type="file" accept=".csv,text/csv" multiple/></label></>}
+      {modal.type==='restore'&&<label>Cove JSON<input required name="file" type="file" accept="application/json,.json"/></label>}
+      {shown&&<><p className="note">Possible duplicates are unchecked. Review transfers before saving.</p><Table heads={['Use','Date','Description','Amount','Category']} rows={shown.rows.map(({t,duplicate},j)=>[<input key={j} type="checkbox" name={'r'+j} defaultChecked={!duplicate}/>,t.date,t.note,num(t.amount),t.category])}/></>}
+      <datalist id="cats">{[...new Set(['Everyday','Transfer',...book.plans.map(p=>p.category)])].map(c=><option key={c} value={c}/>)}</datalist>
+      {formError&&<p className="error">{formError}</p>}
+      <button className="primary" disabled={busy}>{modal.type==='import'?'Review':modal.type==='restore'?'Restore':modal.type==='setup'?'Import':modal.type==='review'?'Import selected':'Save'}</button>
+    </form>
+  </div>
+}
+function AccountSelect({book,value}){
+  return <label>Account<select required name="account" defaultValue={value||book.accounts[0]?.id}>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label>
+}

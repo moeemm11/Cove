@@ -3,18 +3,31 @@ const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll
 const num=n=>n.toLocaleString('en-US',{maximumFractionDigits:2})
 const label=m=>new Date(m+'-01T12:00').toLocaleDateString('en-GB',{month:'short',year:'2-digit'})
 const pages=['Overview','Accounts','Activity','Monthly plan','Forecast','Reconcile','Data & rates']
-let mode=localStorage.coveMode||'demo',page=0,s,unit='AED'
-const useApi=typeof fetch==='function'
+let mode=localStorage.coveMode||'demo',page=0,s,unit='AED',rateNote=''
+localStorage.removeItem('cove-demo');localStorage.removeItem('cove-personal')
 function openBook(){
- if(!useApi){
-  s=JSON.parse(localStorage.getItem('cove-'+mode)||'null')||(mode==='demo'?sample():blank())
-  render();return
- }
  return fetch('/api/book?mode='+encodeURIComponent(mode)).then(async res=>{
   const body=await res.json()
-  if(!res.ok)throw Error(body.error||'Could not load Cove data from the database.')
-  s=body;render()
- }).catch(err=>{main.innerHTML='<p>'+esc(err.message)+'</p>'})
+  if(!res.ok)throw Error(body.error||'Could not load Cove data from Neon.')
+  s=body;render();return applyLiveRates()
+ }).catch(err=>{main.innerHTML='<p>'+esc(err.message||'Could not load Cove data from Neon.')+'</p>'})
+}
+async function applyLiveRates(){
+ try{
+  const res=await fetch('/api/rates')
+  const body=await res.json()
+  if(!res.ok)throw Error(body.error||'Could not load live rates.')
+  const changed=['SGD','EGP','USD'].some(k=>s.fx[k]!==body.fx[k])
+  s.fx=body.fx
+  rateNote=body.updated?('Updated '+body.updated):'Live rates'
+  if(changed){
+   try{await writeBook()}
+   catch{rateNote+=' · not saved'}
+  }
+ }catch{
+  rateNote='Using last saved rates. Live update failed.'
+ }
+ render()
 }
 const cash=v=>unit+' '+num(v/s.fx[unit])
 const account=id=>s.accounts.find(a=>a.id===id)
@@ -36,7 +49,7 @@ function render(){
  $('nav').innerHTML=pages.map((p,i)=>btn('page'+i,p,page===i?'active':'')).join('')
  const actions=[btn('tx','＋ Transaction','primary'),btn('account','＋ Account','primary'),btn('import','Import CSV')+btn('tx','＋ Transaction','primary'),btn('plan','＋ Plan item','primary'),btn('lock','Save baseline'),btn('check','Confirm balance','primary'),'']
  main.innerHTML=`<header><div><small>${mode==='demo'?'SAMPLE DATA':'MY FINANCES'} &nbsp; / &nbsp; ${today}</small><h1>${pages[page]}</h1></div><div class="actions"><select aria-label="Display currency" id="unit">${currencies(unit)}</select>${actions[page]}</div></header>
- <div class="strip">${mode==='demo'?'Explore with fictional balances from the database.':'Personal workspace • Stored in Neon. These TEST records are synthetic.'} ${btn('switch',mode==='demo'?'Open my finances →':'View demo')}</div>`
+ <div class="strip">${mode==='demo'?'Demo workspace • Loaded from Neon.':'Personal workspace • Loaded from Neon.'} ${btn('switch',mode==='demo'?'Open my finances →':'View demo')}</div>`
  if(!s.accounts.length&&page!==6)main.innerHTML+=panel('Start with a balance','<p>Add your accounts and cards. Use the balance immediately before your first transaction, or start with today’s figure and record only new activity. You can also fill the CSV templates in the templates folder and import them.</p>'+btn('account','＋ Account','primary')+btn('setup','Import setup'))
  const accounts=()=>s.accounts.map(a=>`<div class="line"><span>${esc(a.name)}<small>${a.currency} · ${num(balance(s,a))}</small></span><b>${cash(balance(s,a)*s.fx[a.currency])}</b></div>`).join('')
  const budget=()=>table('Category|Plan|Actual|Pending',now.rows.map(r=>[esc(r.k),cash(r.target),cash(r.spent),cash(r.left)]))
@@ -49,7 +62,10 @@ function render(){
  }
  if(page===1)main.innerHTML+=panel('Account balances',accounts()+'<p>Negative balances count as liabilities. Future commitments belong in Monthly plan.</p>'+table('Account|Opening|',s.accounts.map((a,i)=>[esc(a.name),a.currency+' '+num(a.opening),btn('account:'+i,'Edit')+btn('delaccounts:'+i,'Remove')])))
  if(page===2)main.innerHTML+=panel('All transactions','<p>Positive for income, negative for spending. Use Transfer on both sides of account moves and card repayments.</p>'+table('Date|Account|Description|Category|Amount|',s.tx.map((t,i)=>[t.date,esc(account(t.account).name),esc(t.note),esc(t.category),account(t.account).currency+' '+num(t.amount),btn('tx:'+i,'Edit')+btn('deltx:'+i,'Remove')]).sort((a,b)=>b[0].localeCompare(a[0]))))
- if(page===3)main.innerHTML+=panel('Budget · '+label(month),budget()+'<p>Spending is negative. Match transaction categories to plan names. Pending is the amount left to receive or spend.</p>')+panel('Recurring items & one-off goals',table('Category|Starts|Repeat|Amount|',s.plans.map((p,i)=>[esc(p.category),p.start,p.once?'Once':'Monthly',p.currency+' '+num(p.amount),btn('plan:'+i,'Edit')+btn('delplans:'+i,'Remove')])))
+ if(page===3){
+ const est=planCost(s),next=planCost(s,shift(1))
+ main.innerHTML+=panel('Estimated monthly cost','<small>RECURRING PLANNED ITEMS</small><h2 class="big">'+cash(est.monthly)+'</h2>'+[['Planned monthly income',est.monthlyIncome],['Planned monthly leftover',est.monthlyNet],['This month cost',est.cost],['Next month cost',next.cost],['This month leftover',est.net]].map(([k,v])=>'<div class="line">'+k+'<b>'+cash(v)+'</b></div>').join('')+'<p>The headline estimate adds every monthly planned cost, including items that start later. This month and next month count a recurring item only after its start month. One-time items count only in their start month. Amounts follow the display currency.</p>')+panel('Budget · '+label(month),budget()+'<p>Spending is negative. Match transaction categories to plan names. Pending is the amount left to receive or spend.</p>')+panel('Recurring items & one-off goals',table('Category|Starts|Repeat|Amount|',s.plans.map((p,i)=>[esc(p.category),p.start,p.once?'Once':'Monthly',p.currency+' '+num(p.amount),btn('plan:'+i,'Edit')+btn('delplans:'+i,'Remove')])))
+}
  if(page===4)main.innerHTML+=panel('Projected net balance',chart(months)+table('Month|Income|Spending|Net flow|Closing|Baseline',months.map(r=>[label(r.m),cash(r.income),cash(r.expense),cash(r.net),cash(r.close),s.base[r.m]==null?'—':cash(s.base[r.m])]))+'<p>Closing starts from today’s balance plus pending items. Future months use the full plan. Baselines preserve the first saved AED estimate per month.</p>')
  if(page===4){
  const past=Array.from({length:12},(_,i)=>shift(-1-i)).filter(m=>s.tx.some(t=>t.date.startsWith(m))||s.checks.some(c=>c.date.startsWith(m)))
@@ -60,20 +76,18 @@ function render(){
  }))+'<p>Estimates assume all opening balances existed before the first month shown. Missing activity and balance corrections can affect results.</p>')
  }
  if(page===5)main.innerHTML+=panel('Balance history','<p>Confirm the end-of-day balance, including all activity through that date. Earlier imports update category totals without moving the confirmed balance. A gap is unexplained until transactions account for it.</p>'+table('Through|Account|Calculated|Confirmed|Gap|',s.checks.map((c,i)=>{const a=account(c.account),v=balance(s,a,c.date,true);return [c.date,esc(a.name)+' · '+a.currency,num(v),num(c.amount),num(c.amount-v),btn('delchecks:'+i,'Remove')]})))
- if(page===6)main.innerHTML+=panel('Conversion rates','<p>Manual estimates in AED per unit. Replace the illustrative rates before relying on totals. Changes revalue all balances and plans.</p>'+table('Currency|AED',Object.entries(s.fx).map(([k,v])=>[k,v])),btn('rates','Update rates'))+panel('Setup templates','<p>Download the CSV templates, replace the example rows with your figures, then import the filled copies. Keep the header row. Import replaces the active workspace. Store personal files outside this project.</p>'+btn('templates','Download templates')+btn('setup','Import setup','primary'))+panel('Backups','<p>The active workspace is stored in Neon. Export JSON if you want a private offline copy. Restoring replaces only the active workspace.</p>'+btn('export','Download JSON')+btn('restore','Restore JSON'))
+ if(page===6)main.innerHTML+=panel('Conversion rates','<p>Live rates in AED per unit'+(rateNote?' · '+esc(rateNote):'')+'. Changes revalue all balances and plans. If the live update fails, Cove keeps the last saved rates.</p>'+table('Currency|AED',Object.entries(s.fx).map(([k,v])=>[k,v])),btn('rates','Refresh live rates'))+panel('Setup templates','<p>Download the CSV templates, replace the example rows with your figures, then import the filled copies. Keep the header row. Import replaces the active workspace. Store personal files outside this project.</p>'+btn('templates','Download templates')+btn('setup','Import setup','primary'))+panel('Backups','<p>The active workspace is loaded from Neon. Export JSON if you want a private offline copy. Restoring replaces only the active workspace.</p>'+btn('export','Download JSON')+btn('restore','Restore JSON'))
  $('#unit').onchange=e=>{unit=e.target.value;render()}
 }
-function save(){
- if(!useApi){
-  try{localStorage.setItem('cove-'+mode,JSON.stringify(s))}
-  catch{alert('Storage full. Changes were not saved.');openBook();return}
-  dialog.close();render();return
- }
+function writeBook(){
  return fetch('/api/book?mode='+encodeURIComponent(mode),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(s)}).then(async res=>{
   const body=await res.json()
-  if(!res.ok)throw Error(body.error||'Changes were not saved to the database.')
-  s=body;dialog.close();render()
- }).catch(err=>{alert(err.message||'Changes were not saved.');openBook()})
+  if(!res.ok)throw Error(body.error||'Changes were not saved to Neon.')
+  s=body
+ })
+}
+function save(){
+ return writeBook().then(()=>{dialog.close();return applyLiveRates()}).catch(err=>{alert(err.message||'Changes were not saved.');openBook()})
 }
 function modal(title,body,submit,caption='Save'){
  dialog.innerHTML='<form><header><h2>'+title+'</h2>'+btn('close','×')+'</header>'+body+'<p id="error"></p><button class="primary">'+caption+'</button></form>'
@@ -125,7 +139,7 @@ document.addEventListener('click',e=>{
  if(!checkBackup(next))throw Error('Imported data is incomplete.')
  if(confirm('Replace the entire '+mode+' workspace with '+next.accounts.length+' accounts, '+next.plans.length+' plans and '+next.tx.length+' transactions?')){s=next;save()}
  },'Import')
- if(act==='rates')return modal('AED per unit',['SGD','EGP','USD'].map(k=>field(k,k,s.fx[k],'number','step="any" min="0.00000001"')).join(''),f=>{for(const k in f)s.fx[k]=+f[k];save()})
+ if(act==='rates')return applyLiveRates()
  if(['tx','check','import'].includes(act)&&!s.accounts.length)return alert('Add an account first.')
  const key={account:'accounts',tx:'tx',plan:'plans',check:'checks'}[act],v=s[key]?.[i]||{}
  const acc=select('account','Account',opts(s.accounts.map(a=>[a.id,a.name+' · '+a.currency]),v.account))

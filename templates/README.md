@@ -2,7 +2,7 @@
 
 Copy these files to a private folder outside this project, then replace the example rows with your own figures. Keep the header row unchanged.
 
-1. `rates.csv` — AED per one foreign unit. AED must stay `1`.
+1. `rates.csv` — optional fallback AED per one foreign unit. AED must stay `1`. Cove replaces these with live rates after import.
 2. `accounts.csv` — one row per bank account, cash pot or card. Debt is negative. Currency must be `AED`, `SGD`, `EGP` or `USD`.
 3. `plans.csv` — recurring or one-time items. Income is positive, spending is negative. `start` is `YYYY-MM`. `repeat` is `monthly` or `once`.
 4. `activity.csv` — optional. `account` must match an accounts name. Dates are `YYYY-MM-DD` through today. Format date cells as text so the spreadsheet does not rewrite them.
