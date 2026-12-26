@@ -1,17 +1,22 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {createPortal} from 'react-dom'
-import {applySettlement,balance,checkBackup,goalProgress,iso,month,parse,parseSetup,planCost,planTotal,ready,report,settleGap,settlementOf,setupTemplates,shift,spend,today} from '../model.js'
-import {loadBook,loadRates,saveBook} from './api.js'
+import {applySettlement,balance,checkBackup,fillCategories,goalProgress,health,investment,iso,markHoldings,month,parse,parseSetup,planCost,planTotal,postTransfer,projectScenario,ready,report,settleGap,settlementOf,setupTemplates,shift,snapshotRates,spend,stampTx,suggestCategory,today,worthAed} from '../model.js'
+import {loadBook,loadQuotes,loadRates,saveBook} from './api.js'
+import {currentSession,getAuthClient} from './auth.js'
+import AuthScreen from './AuthScreen.jsx'
+import logo from './assets/cove-logo.png'
 
 const horizons=[[3,'3 months'],[6,'6 months'],[12,'1 year'],[24,'2 years'],[36,'3 years'],[60,'5 years']]
 const pages=[
   ['overview','Overview'],
+  ['health','Health'],
   ['accounts','Accounts'],
   ['activity','Activity'],
   ['analytics','Analytics'],
   ['plan','Monthly plan'],
   ['goals','Goals'],
   ['forecast','Forecast'],
+  ['scenarios','Scenarios'],
   ['reconcile','Reconcile'],
   ['data','Data & rates']
 ]
@@ -37,6 +42,8 @@ export default function App(){
   const [busy,setBusy]=useState(false)
   const [horizon,setHorizon]=useState(12)
   const [history,setHistory]=useState('')
+  const [user,setUser]=useState(null)
+  const [authReady,setAuthReady]=useState(false)
 
   useEffect(()=>{
     localStorage.removeItem('cove-demo')
@@ -44,6 +51,26 @@ export default function App(){
   },[])
 
   useEffect(()=>{
+    let live=true
+    currentSession().then(session=>{
+      if(!live)return
+      setUser(session?.user||null)
+      setAuthReady(true)
+    }).catch(()=>{
+      if(!live)return
+      setUser(null)
+      setAuthReady(true)
+    })
+    return()=>{live=false}
+  },[])
+
+  useEffect(()=>{
+    if(!authReady)return
+    if(mode==='personal'&&!user){
+      setBook(null)
+      setError('')
+      return
+    }
     let live=true
     setError('')
     setBook(null)
@@ -53,8 +80,9 @@ export default function App(){
       try{
         const rates=await loadRates()
         if(!live)return
-        const changed=['SGD','EGP','USD'].some(k=>next.fx[k]!==rates.fx[k])
-        const updated=ready({...next,fx:rates.fx})
+        const stamped=ready(next)
+        const changed=['SGD','EGP','USD'].some(k=>stamped.fx[k]!==rates.fx[k])
+        const updated=snapshotRates(stamped,rates.fx)
         setBook(updated)
         setRateNote(rates.updated?('Updated '+rates.updated):'Live rates')
         if(changed){
@@ -66,7 +94,7 @@ export default function App(){
       }
     }).catch(err=>{if(live)setError(err.message||'Could not load Cove data from Neon.')})
     return()=>{live=false}
-  },[mode])
+  },[mode,user,authReady])
 
   const cash=v=>book?unit+' '+num(v/book.fx[unit]):'—'
   const account=id=>book?.accounts.find(a=>a.id===id)
@@ -84,7 +112,7 @@ export default function App(){
       try{
         const rates=await loadRates()
         const changed=['SGD','EGP','USD'].some(k=>saved.fx[k]!==rates.fx[k])
-        const updated=ready({...saved,fx:rates.fx})
+        const updated=snapshotRates(saved,rates.fx)
         setBook(updated)
         setRateNote(rates.updated?('Updated '+rates.updated):'Live rates')
         if(changed)setBook(ready(await saveBook(mode,updated)))
@@ -98,11 +126,23 @@ export default function App(){
     }finally{setBusy(false)}
   }
 
+  async function refreshQuotes(){
+    const symbols=[...new Set((book.holdings||[]).map(h=>h.ticker))]
+    if(!symbols.length)return
+    try{
+      const quotes=await loadQuotes(symbols)
+      if(quotes.errors?.length)alert(quotes.errors.join('\n'))
+      await persist(markHoldings(book,quotes.quotes),false)
+    }catch(err){
+      alert(err.message||'Could not refresh Nasdaq prices.')
+    }
+  }
+
   async function refreshRates(){
     if(!book)return
     try{
       const rates=await loadRates()
-      const updated={...book,fx:rates.fx}
+      const updated=snapshotRates(book,rates.fx)
       setRateNote(rates.updated?('Updated '+rates.updated):'Live rates')
       await persist(updated,false)
     }catch{
@@ -117,6 +157,18 @@ export default function App(){
     setPage('overview')
   }
 
+  async function signOut(){
+    const auth=await getAuthClient()
+    await auth.signOut()
+    setUser(null)
+    localStorage.coveMode='demo'
+    setMode('demo')
+    setPage('overview')
+  }
+
+  const resetToken=new URLSearchParams(location.search).get('token')
+  if(!authReady)return <div className="boot">Checking sign-in…</div>
+  if(!user&&(mode==='personal'||resetToken))return <AuthScreen onSignedIn={next=>{localStorage.coveMode='personal';setUser(next);setMode('personal')}} onDemo={()=>{localStorage.coveMode='demo';setMode('demo');history.replaceState({},'',location.pathname)}}/>
   if(error)return <div className="boot">{error}</div>
   if(!book||!view)return <div className="boot">Loading Neon workspace…</div>
 
@@ -130,7 +182,7 @@ export default function App(){
   return <div className="shell">
     <aside>
       <div className="brand">
-        <span className="mark">C</span>
+        <img className="mark" src={logo} alt=""/>
         <div>
           <strong>Cove</strong>
           <small>Neon database</small>
@@ -144,7 +196,9 @@ export default function App(){
         <p>Books</p>
         {pages.map(([id,title])=><button key={id} className={page===id?'active':''} onClick={()=>setPage(id)}>{title}</button>)}
       </nav>
-      <button className="switch" onClick={switchMode}>{mode==='demo'?'Open my finances →':'View demo'}</button>
+      {user&&<p className="signed-in">{user.email}</p>}
+      {user&&<button className="switch" onClick={signOut}>Sign out</button>}
+      <button className="switch" onClick={switchMode}>{mode==='demo'?(user?'Open my finances →':'Sign in'):'View demo'}</button>
     </aside>
     <div className="workspace">
       <header className="top">
@@ -158,8 +212,8 @@ export default function App(){
           </select>
           <button onClick={()=>download('Cove-'+mode+'-'+today+'.json',JSON.stringify(book),'application/json')}>Export</button>
           {page==='overview'&&<button className="primary" onClick={()=>setModal({type:'tx'})}>＋ Transaction</button>}
-          {page==='accounts'&&<button className="primary" onClick={()=>setModal({type:'account'})}>＋ Account</button>}
-          {page==='activity'&&<><button onClick={()=>book.accounts.length?setModal({type:'import'}):alert('Add an account first.')}>Import CSV</button><button className="primary" onClick={()=>book.accounts.length?setModal({type:'tx'}):alert('Add an account first.')}>＋ Transaction</button></>}
+          {page==='accounts'&&<><button onClick={refreshQuotes} disabled={!(book.holdings||[]).length}>Refresh prices</button><button onClick={()=>setModal({type:'holding'})}>＋ Ticker</button><button onClick={()=>{const inv=book.accounts.find(a=>a.kind==='investment');inv?setModal({type:'check',account:inv.id}):alert('Add an investment account first.')}}>Update market value</button><button className="primary" onClick={()=>setModal({type:'account'})}>＋ Account</button></>}
+          {page==='activity'&&<><button onClick={()=>book.accounts.length>1?setModal({type:'transfer'}):alert('Add two accounts first.')}>Transfer</button><button onClick={()=>book.accounts.length?setModal({type:'import'}):alert('Add an account first.')}>Import CSV</button><button className="primary" onClick={()=>book.accounts.length?setModal({type:'tx'}):alert('Add an account first.')}>＋ Transaction</button></>}
           {page==='plan'&&<button className="primary" onClick={()=>setModal({type:'plan'})}>＋ Plan item</button>}
           {page==='goals'&&<button className="primary" onClick={()=>setModal({type:'goal'})}>＋ Goal</button>}
           {page==='forecast'&&<button onClick={()=>{const next={...book,base:{...book.base}};for(const r of forecast.months)next.base[r.m]??=r.close;persist(next)}}>Save baseline</button>}
@@ -167,6 +221,8 @@ export default function App(){
         </div>
       </header>
       <div className="banner">{mode==='demo'?'Demo workspace • Loaded from Neon.':'Personal workspace • Loaded from Neon.'}</div>
+
+      {page==='health'&&<Health book={book} cash={cash}/>}
 
       {page==='overview'&&<>
         <section className="kpis overview">
@@ -200,20 +256,35 @@ export default function App(){
       </>}
 
       {page==='accounts'&&<>
-        <Panel title="Account balances" note="Tile size follows the converted balance magnitude, including negative accounts. Open a tile to see its history, including planned-payment surplus or shortfall.">
+        <Panel title="Account balances" note="Tile size follows the converted balance magnitude, including negative accounts. Investment tiles show market value. Open a tile to see its history, including planned-payment surplus or shortfall.">
           <AccountTiles book={book} accounts={book.accounts.filter(a=>match(a.name,a.currency))} cash={cash} onOpen={a=>setHistory(a.id)} actions={a=>{
             const i=book.accounts.indexOf(a)
             return <TileMenu items={[
               {label:'History',onClick:()=>setHistory(a.id)},
+              ...(a.kind==='investment'?[{label:'Market value',onClick:()=>setModal({type:'check',account:a.id})}]:[]),
               {label:'Edit',onClick:()=>setModal({type:'account',index:i})},
               {label:'Remove',onClick:()=>removeItem('accounts',i),danger:true}
             ]}/>
           }}/>
         </Panel>
+        <Panel title="Nasdaq holdings" note="Enter a Nasdaq ticker and the number of shares. Cove reads the latest price from Yahoo Finance, converts it with the USD rate, and includes that value in net worth. Cash already in the brokerage account is counted separately." action={<button onClick={refreshQuotes} disabled={!(book.holdings||[]).length}>Refresh prices</button>}>
+          <Table heads={['Ticker','Name','Shares','Price','Value','Cost','Gain','']} rows={(book.holdings||[]).filter(h=>match(h.ticker,h.name)).map(h=>{
+            const value=h.shares*(h.price||0)*(book.fx[h.currency]||book.fx.USD||1)
+            const cost=(h.cost||0)*(book.fx[h.currency]||book.fx.USD||1)
+            const i=book.holdings.indexOf(h)
+            return [h.ticker,h.name||h.exchange||'Nasdaq',num(h.shares),h.currency+' '+num(h.price||0),cash(value),cash(cost),cash(value-cost),<button key={h.id} onClick={()=>removeItem('holdings',i)}>Remove</button>]
+          })}/>
+        </Panel>
+        {book.accounts.some(a=>a.kind==='investment')&&<Panel title="Investment returns" note="Market value includes live Nasdaq holdings plus any cash in the account. Unrealized return is market value minus cost. Realized return is recorded when money leaves the investment account.">
+          <Table heads={['Account','Market value','Cost','Unrealized','Realized','Total return']} rows={book.accounts.filter(a=>a.kind==='investment'&&match(a.name)).map(a=>{
+            const view=investment(book,a)
+            return [a.name,cash(view.market),cash(view.cost),cash(view.unrealized),cash(view.realized),cash(view.total)]
+          })}/>
+        </Panel>}
         {history&&<AccountHistory book={book} account={account(history)} cash={cash} onClose={()=>setHistory('')}/>}
       </>}
 
-      {page==='activity'&&<Panel title="All transactions" note="Positive for income, negative for spending. Use Transfer on both sides of account moves and card repayments.">
+      {page==='activity'&&<Panel title="All transactions" note="Positive for income, negative for spending. Use Transfer for account moves, card repayments, goal contributions and investment funding so those amounts are not counted as spending.">
         <Table heads={['Date','Account','Description','Category','Amount','']} rows={book.tx.map((t,i)=>({t,i})).filter(({t})=>match(t.date,account(t.account)?.name,t.note,t.category)).sort((a,b)=>b.t.date.localeCompare(a.t.date)).map(({t,i})=>[
           t.date,account(t.account)?.name,t.note,t.category,account(t.account)?.currency+' '+num(t.amount),
           <span key={i}><button onClick={()=>setModal({type:'tx',index:i})}>Edit</button><button onClick={()=>removeItem('tx',i)}>Remove</button></span>
@@ -268,6 +339,8 @@ export default function App(){
         </Panel>
       </>}
 
+      {page==='scenarios'&&<Scenarios book={book} cash={cash} onSave={next=>persist({...book,scenario:next},false)}/>}
+
       {page==='forecast'&&<>
         <section className="chart-card">
           <div className="chart-head">
@@ -289,8 +362,11 @@ export default function App(){
       </Panel>}
 
       {page==='data'&&<>
-        <Panel title="Conversion rates" note={'Live rates in AED per unit'+(rateNote?' · '+rateNote:'')+'. If the live update fails, Cove keeps the last saved rates.'} action={<button onClick={refreshRates}>Refresh live rates</button>}>
+        <Panel title="Conversion rates" note={'Live rates in AED per unit'+(rateNote?' · '+rateNote:'')+'. Current balances use these rates. Past transactions keep the rate from their own date. If the live update fails, Cove keeps the last saved rates.'} action={<button onClick={refreshRates}>Refresh live rates</button>}>
           <Table heads={['Currency','AED']} rows={Object.entries(book.fx).map(([k,v])=>[k,v])}/>
+        </Panel>
+        <Panel title="Saved rate history" note="Cove stores a snapshot whenever live rates change, so later comparisons can keep the original conversion.">
+          <Table heads={['Date','SGD','EGP','USD']} rows={(book.rates||[]).slice().reverse().map(r=>[r.date,r.fx.SGD,r.fx.EGP,r.fx.USD])}/>
         </Panel>
         <Panel title="Setup templates" note="Download the CSV templates, replace the example rows with your figures, then import the filled copies. Import replaces the active workspace." action={<><button onClick={()=>{for(const [name,text] of Object.entries(setupTemplates))download(name,text,'text/csv')}}>Download templates</button><button className="primary" onClick={()=>setModal({type:'setup'})}>Import setup</button></>}>
           <p className="note">Keep the header row. Store personal files outside this project.</p>
@@ -305,6 +381,7 @@ export default function App(){
 
   function removeItem(list,i){
     if(list==='accounts'&&[...book.tx,...book.checks].some(t=>t.account===book.accounts[i].id))return alert('Remove linked transactions and confirmations first.')
+    if(list==='accounts'&&(book.holdings||[]).some(h=>h.account===book.accounts[i].id))return alert('Remove the tickers in this account first.')
     if(list==='accounts'&&(book.goals||[]).some(g=>g.account===book.accounts[i].id))return alert('Unlink this account from goals first.')
     if(list==='accounts'&&(book.settlements||[]).some(v=>v.account===book.accounts[i].id||v.postAccount===book.accounts[i].id))return alert('Remove linked planned payments first.')
     if(!confirm('Remove this entry?'))return
@@ -327,6 +404,68 @@ function monthChoices(book){
   const out=[]
   for(let m=start;m<=month;m=shift(1,m))out.push(m)
   return out
+}
+function Health({book,cash}){
+  const view=health(book)
+  const goals=(book.goals||[]).filter(g=>!g.done)
+  return <>
+    <section className="kpis overview">
+      <article><small>Savings rate</small><b>{num(view.saveRate)}%</b></article>
+      <article><small>Spent vs plan</small><b>{num(view.planUse)}%</b></article>
+      <article><small>Emergency cover</small><b>{num(view.emergency)} mo</b></article>
+      <article><small>Debt to assets</small><b>{num(view.debtRatio)}%</b></article>
+      <article><small>Net worth</small><b>{cash(view.net)}</b></article>
+    </section>
+    <div className="split">
+      <Panel title="This month" note="Savings rate uses recorded income and amounts moved to goals or investments. Spending leaves out transfers and plan adjustments.">
+        <Rows items={[
+          {key:'income',title:'Income',value:cash(view.income)},
+          {key:'spend',title:'Spending',value:cash(view.spend)},
+          {key:'saved',title:'Saved or invested',value:cash(view.saved)},
+          {key:'cash',title:'Cash',value:cash(view.cash)},
+          {key:'invested',title:'Investments',value:cash(view.invested)},
+          {key:'debt',title:'Debt',value:cash(view.debt)}
+        ]}/>
+      </Panel>
+      <Panel title="Goals" note="Active goals and how much is still left to save.">
+        {goals.length?<Rows items={goals.map(g=>{
+          const p=goalProgress(book,g)
+          return {key:g.id,title:g.name,value:cash(p.left)+' left'}
+        })}/>:<p className="note">No active goals.</p>}
+      </Panel>
+    </div>
+  </>
+}
+function Scenarios({book,cash,onSave}){
+  const [form,setForm]=useState(book.scenario)
+  const view=useMemo(()=>projectScenario(book,form),[book,form])
+  const set=(key,value)=>setForm(current=>({...current,[key]:value}))
+  return <>
+    <section className="panel">
+      <header><h2>Assumptions</h2><button className="primary" onClick={()=>onSave(form)}>Save scenario</button></header>
+      <p className="note">Project net worth with monthly savings, inflation, investment returns and a possible income interruption. After the retirement year, the model withdraws the chosen share of the pot.</p>
+      <div className="filters">
+        <label>Years<input type="number" min="1" max="50" value={form.years} onChange={e=>set('years',e.target.value)}/></label>
+        <label>Monthly savings<input type="number" step=".01" value={form.save} onChange={e=>set('save',e.target.value)}/></label>
+        <label>Inflation %<input type="number" step=".1" value={form.inflation} onChange={e=>set('inflation',e.target.value)}/></label>
+        <label>Return %<input type="number" step=".1" value={form.returns} onChange={e=>set('returns',e.target.value)}/></label>
+        <label>Monthly income<input type="number" step=".01" value={form.income} onChange={e=>set('income',e.target.value)}/></label>
+        <label>Monthly spending<input type="number" step=".01" value={form.spend} onChange={e=>set('spend',e.target.value)}/></label>
+        <label>Income gap · months<input type="number" min="0" max="12" value={form.interrupt} onChange={e=>set('interrupt',e.target.value)}/></label>
+        <label>Retire in year<input type="number" min="0" max="50" value={form.retire} onChange={e=>set('retire',e.target.value)}/></label>
+        <label>Withdrawal %<input type="number" step=".1" value={form.withdraw} onChange={e=>set('withdraw',e.target.value)}/></label>
+      </div>
+    </section>
+    <section className="kpis four">
+      <article><small>Starting net worth</small><b>{cash(view.start)}</b></article>
+      <article><small>At retirement</small><b>{cash(view.retireWorth)}</b></article>
+      <article><small>End of scenario</small><b>{cash(view.rows.at(-1)?.worth||0)}</b></article>
+      <article><small>Years</small><b>{view.rows.length}</b></article>
+    </section>
+    <Panel title="Year by year">
+      <Table heads={['Year','Income','Spending','Added','Net worth','Phase']} rows={view.rows.map(r=>[r.year,cash(r.earned),cash(r.spent),cash(r.added),cash(r.worth),r.retired?'Retirement':'Saving'])}/>
+    </Panel>
+  </>
 }
 function Analytics({book,cash,query}){
   const [period,setPeriod]=useState('month')
@@ -354,7 +493,7 @@ function Analytics({book,cash,query}){
   return <>
     <section className="panel">
       <header><h2>Spending filters</h2></header>
-      <p className="note">Spending uses recorded expenses only. Income and Transfer entries are left out. Amounts follow the display currency and current rates.</p>
+      <p className="note">Spending uses recorded expenses only. Transfers, goal contributions, investment funding and plan surplus or shortfall are left out. Past amounts keep the exchange rate saved on the transaction date.</p>
       <div className="horizons">{periods.map(([id,title])=><button key={id} className={period===id?'active':''} onClick={()=>choose(id)}>{title}</button>)}</div>
       <div className="filters">
         <label>From<input type="date" max={today} value={from} onChange={e=>changeFrom(e.target.value)}/></label>
@@ -444,7 +583,7 @@ function Panel({title,note,action,children}){
   </section>
 }
 function tileWeight(book,account){
-  return Math.sqrt(Math.abs(balance(book,account)*book.fx[account.currency]))+1
+  return Math.sqrt(Math.abs(worthAed(book,account)))+1
 }
 function squarify(items,x,y,w,h){
   if(!items.length||w<=0||h<=0)return []
@@ -545,13 +684,13 @@ function AccountTiles({book,accounts,cash,onOpen,actions}){
   },[accounts,book,box])
   if(!accounts.length)return <p className="note">No entries yet.</p>
   return <div className="tiles mosaic" ref={ref} style={{height:box.h}}>{layout.map(rect=>{
-    const a=rect.account, native=balance(book,a), compact=rect.w<150||rect.h<118
+    const a=rect.account, native=(book.holdings||[]).some(h=>h.account===a.id)?worthAed(book,a)/book.fx[a.currency]:balance(book,a), compact=rect.w<150||rect.h<118
     return <article className={'tile'+(native<0?' debt':'')+(compact?' compact':'')} key={a.id} tabIndex={0} style={{left:rect.x+5,top:rect.y+5,width:Math.max(0,rect.w-10),height:Math.max(0,rect.h-10)}} onClick={()=>onOpen?.(a)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onOpen?.(a)}}}>
-      <small>{a.currency}{native<0?' · liability':' · asset'}</small>
+      <small>{a.currency}{a.kind==='investment'?' · investment':native<0?' · liability':' · asset'}</small>
       <strong>{a.name}</strong>
       <b>{a.currency} {num(native)}</b>
       <span>{cash(native*book.fx[a.currency])}</span>
-      {!compact&&<em>Opening {a.currency} {num(a.opening)}</em>}
+      {!compact&&a.kind==='investment'?<em>Return {cash(investment(book,a).total)}</em>:!compact&&<em>Opening {a.currency} {num(a.opening)}</em>}
       {actions?.(a)}
     </article>
   })}</div>
@@ -601,7 +740,7 @@ function Editor({modal,book,busy,onClose,onSave,onReview}){
   const current=modal.index==null?{}:(modal.type==='account'?book.accounts:modal.type==='tx'?book.tx:modal.type==='plan'?book.plans:modal.type==='goal'?book.goals:book.checks)[modal.index]||{}
   const [formError,setFormError]=useState('')
   const [review,setReview]=useState(null)
-  const title={account:current.id?'Edit account':'Account',tx:modal.index==null?'Transaction':'Edit transaction',plan:modal.index==null?'Plan item':'Edit plan item',goal:current.id?'Edit goal':'Goal',pay:modal.type==='pay'&&settlementOf(book,modal.category)?'Edit payment':'Confirm payment',finalize:'Finalize payment',check:'Confirm closing balance',import:'Import activity',setup:'Import setup',restore:'Restore backup',review:'Review import'}[modal.type]
+  const title={account:current.id?'Edit account':'Account',tx:modal.index==null?'Transaction':'Edit transaction',transfer:'Transfer',holding:'Nasdaq ticker',plan:modal.index==null?'Plan item':'Edit plan item',goal:current.id?'Edit goal':'Goal',pay:modal.type==='pay'&&settlementOf(book,modal.category)?'Edit payment':'Confirm payment',finalize:'Finalize payment',check:modal.account?'Update market value':'Confirm closing balance',import:'Import activity',setup:'Import setup',restore:'Restore backup',review:'Review import'}[modal.type]
 
   async function submit(e){
     e.preventDefault()
@@ -621,14 +760,38 @@ function Editor({modal,book,busy,onClose,onSave,onReview}){
         return
       }
       if(modal.type==='import'){
-        const rows=parse(await data.file.text(),data.account,book.tx)
+        const rows=fillCategories(book,parse(await data.file.text(),data.account,book.tx))
         setReview(rows)
         onReview({type:'review',rows,account:data.account})
         return
       }
       if(modal.type==='review'){
         const next={...book,tx:[...book.tx]}
-        modal.rows.forEach((row,j)=>{if(data['r'+j])next.tx.push(row.t)})
+        modal.rows.forEach((row,j)=>{if(data['r'+j])next.tx.push(stampTx(book,{...row.t,category:data['c'+j]||row.t.category}))})
+        await onSave(next)
+        return
+      }
+      if(modal.type==='transfer'){
+        if(!data.from||!data.to||data.amount===''||!data.date)throw Error('Choose both accounts, the amount and the date.')
+        await onSave(postTransfer(book,data.from,data.to,+data.amount,data.date,data.note||'Transfer'))
+        return
+      }
+      if(modal.type==='holding'){
+        if(!data.ticker||data.shares===''||+data.shares<=0||data.cost==='')throw Error('Enter a Nasdaq ticker, the shares you own and the total cost.')
+        const quotes=await loadQuotes([data.ticker])
+        const quote=quotes.quotes?.[0]
+        if(!quote)throw Error(quotes.errors?.[0]||'Could not find that Nasdaq ticker.')
+        const next=structuredClone(ready(book))
+        let account=data.account
+        if(!account){
+          account=crypto.randomUUID()
+          next.accounts.push({id:account,name:'Brokerage',currency:quote.currency||'USD',opening:0,kind:'investment',cost:0,realized:0})
+        }
+        const ticker=quote.symbol
+        const existing=(next.holdings||[]).find(h=>h.account===account&&h.ticker===ticker)
+        const item={id:existing?.id||crypto.randomUUID(),account,ticker,shares:+data.shares,cost:+data.cost,price:quote.price,currency:quote.currency,name:quote.name,exchange:quote.exchange}
+        if(existing)next.holdings[next.holdings.indexOf(existing)]=item
+        else next.holdings.push(item)
         await onSave(next)
         return
       }
@@ -642,11 +805,14 @@ function Editor({modal,book,busy,onClose,onSave,onReview}){
         const item=settlementOf(book,modal.category)
         if(!item)throw Error('Confirm the payment first.')
         if(settleGap(book,item).kind!=='match'&&!data.postAccount)throw Error('Choose the account for the surplus or shortfall.')
+      }else if(modal.type==='account'){
+        if(!data.name||data.opening==='')throw Error('Complete the account name and opening balance.')
       }else for(const k in data){if(data[k]===''||data[k]==null)throw Error('Complete all fields.')}
       const next=structuredClone(ready(book))
       if(modal.type==='account'){
-        const item={id:current.id||crypto.randomUUID(),name:data.name,currency:current.currency||data.currency,opening:+data.opening}
-        if(modal.index==null)next.accounts.push(item);else next.accounts[modal.index]=item
+        const kind=data.kind==='investment'?'investment':'cash'
+        const item={id:current.id||crypto.randomUUID(),name:data.name,currency:current.currency||data.currency,opening:+data.opening,kind,cost:kind==='investment'?+(data.cost||data.opening):undefined,realized:kind==='investment'?+(current.realized||0):undefined}
+        if(modal.index==null)next.accounts.push(item);else next.accounts[modal.index]={...current,...item,currency:current.currency}
       }else if(modal.type==='plan'){
         if(data.category.toLowerCase()==='transfer')throw Error('Transfers are excluded from plans.')
         const item={category:data.category,currency:data.currency,amount:+data.amount,start:data.start,once:data.once==='yes'}
@@ -669,8 +835,8 @@ function Editor({modal,book,busy,onClose,onSave,onReview}){
         if(modal.index==null)next.checks.push(item);else next.checks[modal.index]=item
       }else{
         if(data.category.toLowerCase()==='transfer')data.category='Transfer'
-        const item={account:data.account,date:data.date,note:data.note,category:data.category,amount:+data.amount}
-        if(modal.index==null)next.tx.push(item);else next.tx[modal.index]=item
+        const item=stampTx(next,{account:data.account,date:data.date,note:data.note,category:data.category||suggestCategory(book,data.note,+data.amount),amount:+data.amount,rate:current.rate})
+        if(modal.index==null)next.tx.push(item);else next.tx[modal.index]={...current,...item}
       }
       await onSave(next)
     }catch(err){setFormError(err.message)}
@@ -680,18 +846,20 @@ function Editor({modal,book,busy,onClose,onSave,onReview}){
   return <div className="overlay" onClick={onClose}>
     <form className="dialog" onClick={e=>e.stopPropagation()} onSubmit={submit}>
       <header><h2>{title}</h2><button type="button" onClick={onClose}>×</button></header>
-      {modal.type==='account'&&<><label>Account name<input required name="name" defaultValue={current.name||''}/></label>{current.id?<p className="note">Currency · {current.currency}</p>:<label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label>}<label>Opening balance (negative for debt)<input required name="opening" type="number" step=".01" defaultValue={current.opening??0}/></label></>}
-      {modal.type==='tx'&&<><AccountSelect book={book} value={current.account}/><label>Date<input required name="date" type="date" max={today} defaultValue={current.date||today}/></label><label>Description<input required name="note" defaultValue={current.note||''}/></label><label>Category<input required name="category" defaultValue={current.category||''} list="cats"/></label><label>Amount (+ income / − expense)<input required name="amount" type="number" step=".01" defaultValue={current.amount??''}/></label></>}
+      {modal.type==='account'&&<><label>Account name<input required name="name" defaultValue={current.name||''}/></label><label>Type<select name="kind" defaultValue={current.kind||'cash'}><option value="cash">Cash or card</option><option value="investment">Investment</option></select></label>{current.id?<p className="note">Currency · {current.currency}</p>:<label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label>}<label>Opening balance (negative for debt)<input required name="opening" type="number" step=".01" defaultValue={current.opening??0}/></label><label>Cost basis (investments)<input name="cost" type="number" step=".01" defaultValue={current.cost??current.opening??0}/></label></>}
+      {modal.type==='tx'&&<TxFields book={book} current={current}/>}
+      {modal.type==='transfer'&&<><label>From<select required name="from" defaultValue={book.accounts[0]?.id}>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>To<select required name="to" defaultValue={book.accounts[1]?.id}>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>Date<input required name="date" type="date" max={today} defaultValue={today}/></label><label>Description<input name="note" defaultValue="Transfer"/></label><label>Amount in the source currency<input required name="amount" type="number" step=".01" min="0.01"/></label></>}
+      {modal.type==='holding'&&<><p className="note">Use a Nasdaq symbol such as AAPL or MSFT. Cove looks up the latest price and adds the holding to net worth.</p><label>Account<select name="account" defaultValue={book.accounts.find(a=>a.kind==='investment')?.id||''}><option value="">New brokerage account</option>{book.accounts.filter(a=>a.kind==='investment').map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>Ticker<input required name="ticker" placeholder="AAPL" autoCapitalize="characters"/></label><label>Shares<input required name="shares" type="number" step="any" min="0.000001"/></label><label>Total cost in the share currency<input required name="cost" type="number" step="0.01" min="0"/></label></>}
       {modal.type==='plan'&&<><label>Category<input required name="category" defaultValue={current.category||''}/></label><label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label><label>Amount<input required name="amount" type="number" step=".01" defaultValue={current.amount??''}/></label><label>Starting month<input required name="start" type="month" defaultValue={current.start||month}/></label><label>Frequency<select name="once" defaultValue={current.once?'yes':'no'}><option value="no">Monthly</option><option value="yes">One time</option></select></label></>}
       {modal.type==='goal'&&<><label>Goal name<input required name="name" defaultValue={current.name||''} placeholder="Purchase a car"/></label><label>Target amount<input required name="target" type="number" step=".01" min="0.01" defaultValue={current.target??''}/></label><label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label><label>Already saved<input required name="saved" type="number" step=".01" min="0" defaultValue={current.saved??0}/></label><label>Monthly contribution<input required name="monthly" type="number" step=".01" min="0" defaultValue={current.monthly??0}/></label><label>Target month<input required name="due" type="month" defaultValue={current.due||shift(6)}/></label><label>Saved in account<select name="account" defaultValue={current.account||''}><option value="">Not linked</option>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>Details<textarea name="note" rows="3" defaultValue={current.note||''} placeholder="Make, model, deposit, fees…"/></label>{current.id&&<label>Status<select name="done" defaultValue={current.done?'yes':'no'}><option value="no">Active</option><option value="yes">Done</option></select></label>}</>}
       {modal.type==='pay'&&(()=>{const item=settlementOf(book,modal.category), plan=planTotal(book,modal.category);return <><p className="note">{modal.category} · planned {plan.currency} {num(Math.abs(plan.amount))}. This stays editable until you finalize.</p><label>Amount paid<input required name="paid" type="number" step=".01" min="0" defaultValue={item?.paid??''}/></label><AccountSelect book={book} value={item?.account}/><label>Date<input required name="date" type="date" max={today} defaultValue={item?.date||today}/></label></>})()}
       {modal.type==='finalize'&&(()=>{const item=settlementOf(book,modal.category), gap=settleGap(book,item);return <><p className="note">{modal.category} · planned {num(Math.abs(gap.plan.amount))} · paid {num(item.paid)}. {gap.kind==='match'?'The amounts match.':gap.kind==='surplus'?'Surplus '+num(Math.abs(gap.extra))+' AED will be posted to the account you choose.':'Shortfall '+num(Math.abs(gap.extra))+' AED will be posted to the account you choose.'}</p>{gap.kind!=='match'&&<label>Post {gap.kind} to<select required name="postAccount" defaultValue="">{<option value="">Choose account</option>}{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label>}</>})()}
-      {modal.type==='check'&&<><AccountSelect book={book} value={current.account}/><label>Date<input required name="date" type="date" max={today} defaultValue={current.date||today}/></label><label>Confirmed balance<input required name="amount" type="number" step=".01" defaultValue={current.amount??''}/></label></>}
+      {modal.type==='check'&&<><AccountSelect book={book} value={current.account||modal.account}/><label>Date<input required name="date" type="date" max={today} defaultValue={current.date||today}/></label><label>{modal.account?'Market value':'Confirmed balance'}<input required name="amount" type="number" step=".01" defaultValue={current.amount??''}/></label></>}
       {modal.type==='import'&&<><AccountSelect book={book}/><p className="note">CSV header</p><code>date,description,amount,category</code><p className="note">Use YYYY-MM-DD and signed amounts in the account currency.</p><label>Statement<input required name="file" type="file" accept=".csv,text/csv"/></label></>}
       {modal.type==='setup'&&<><p className="note">Select the filled CSV copies: accounts is required. Rates, plans, activity and checkpoints are optional.</p><label>Setup CSV files<input required name="files" type="file" accept=".csv,text/csv" multiple/></label></>}
       {modal.type==='restore'&&<label>Cove JSON<input required name="file" type="file" accept="application/json,.json"/></label>}
-      {shown&&<><p className="note">Possible duplicates are unchecked. Review transfers before saving.</p><Table heads={['Use','Date','Description','Amount','Category']} rows={shown.rows.map(({t,duplicate},j)=>[<input key={j} type="checkbox" name={'r'+j} defaultChecked={!duplicate}/>,t.date,t.note,num(t.amount),t.category])}/></>}
-      <datalist id="cats">{[...new Set(['Everyday','Transfer',...book.plans.map(p=>p.category)])].map(c=><option key={c} value={c}/>)}</datalist>
+      {shown&&<><p className="note">Possible duplicates are unchecked. Empty categories are suggested from earlier activity, plans and the description. Review transfers before saving.</p><Table heads={['Use','Date','Description','Amount','Category']} rows={shown.rows.map(({t,duplicate,suggested},j)=>[<input key={j} type="checkbox" name={'r'+j} defaultChecked={!duplicate}/>,t.date,t.note,num(t.amount),<input key={'c'+j} name={'c'+j} defaultValue={t.category} list="cats" title={suggested?'Suggested category':''}/>])}/></>}
+      <datalist id="cats">{[...new Set(['Everyday','Transfer','Goal contribution','Investment contribution',...book.plans.map(p=>p.category)])].map(c=><option key={c} value={c}/>)}</datalist>
       {formError&&<p className="error">{formError}</p>}
       <button className="primary" disabled={busy}>{modal.type==='import'?'Review':modal.type==='restore'?'Restore':modal.type==='setup'?'Import':modal.type==='review'?'Import selected':'Save'}</button>
     </form>
@@ -699,4 +867,13 @@ function Editor({modal,book,busy,onClose,onSave,onReview}){
 }
 function AccountSelect({book,value}){
   return <label>Account<select required name="account" defaultValue={value||book.accounts[0]?.id}>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label>
+}
+function TxFields({book,current}){
+  const [note,setNote]=useState(current.note||'')
+  const [amount,setAmount]=useState(current.amount??'')
+  const [category,setCategory]=useState(current.category||'')
+  function suggest(){
+    if(!category)setCategory(suggestCategory(book,note,+amount||0))
+  }
+  return <><AccountSelect book={book} value={current.account}/><label>Date<input required name="date" type="date" max={today} defaultValue={current.date||today}/></label><label>Description<input required name="note" value={note} onChange={e=>setNote(e.target.value)} onBlur={suggest}/></label><label>Category<input required name="category" value={category} onChange={e=>setCategory(e.target.value)} onFocus={suggest} list="cats"/></label><label>Amount (+ income / − expense)<input required name="amount" type="number" step=".01" value={amount} onChange={e=>setAmount(e.target.value)}/></label></>
 }

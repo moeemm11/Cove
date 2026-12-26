@@ -67,5 +67,5 @@ personal={
 
 if __name__=='__main__':
     save_book('demo',demo)
-    save_book('personal',personal)
+    save_book('personal',personal,seed=True)
     print('Seeded demo and personal test records')

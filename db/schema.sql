@@ -3,10 +3,12 @@
 -- Amounts use numeric, matching Cove's two-decimal money values.
 
 CREATE TABLE workspaces (
-  id text PRIMARY KEY CHECK (id IN ('demo', 'personal')),
+  id text PRIMARY KEY,
+  owner_id text UNIQUE,
   version integer NOT NULL DEFAULT 1 CHECK (version = 1),
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  scenario jsonb
 );
 
 CREATE TABLE fx_rates (
@@ -23,6 +25,9 @@ CREATE TABLE accounts (
   name text NOT NULL CHECK (length(btrim(name)) > 0),
   currency text NOT NULL,
   opening numeric(18, 2) NOT NULL,
+  kind text NOT NULL DEFAULT 'cash',
+  cost numeric(18, 2),
+  realized numeric(18, 2) NOT NULL DEFAULT 0,
   UNIQUE (id, workspace_id),
   FOREIGN KEY (workspace_id, currency) REFERENCES fx_rates(workspace_id, currency)
 );
@@ -39,6 +44,7 @@ CREATE TABLE transactions (
   amount numeric(18, 2) NOT NULL CHECK (amount <> 0),
   category text NOT NULL CHECK (length(btrim(category)) > 0),
   settle text,
+  rate numeric(18, 8),
   FOREIGN KEY (account_id, workspace_id) REFERENCES accounts(id, workspace_id)
 );
 
@@ -118,6 +124,15 @@ CREATE TABLE forecast_baselines (
   month char(7) NOT NULL CHECK (month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
   close_aed numeric(18, 2) NOT NULL,
   PRIMARY KEY (workspace_id, month)
+);
+
+CREATE TABLE fx_history (
+  workspace_id text NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  date date NOT NULL,
+  currency text NOT NULL CHECK (currency IN ('AED', 'SGD', 'EGP', 'USD')),
+  aed_per_unit numeric(18, 8) NOT NULL CHECK (aed_per_unit > 0),
+  PRIMARY KEY (workspace_id, date, currency),
+  CHECK (currency <> 'AED' OR aed_per_unit = 1)
 );
 
 INSERT INTO workspaces (id) VALUES ('demo'), ('personal');

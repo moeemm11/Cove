@@ -1,14 +1,62 @@
 const iso=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
 const today=iso(new Date()), month=today.slice(0,7)
 const shift=(i,m=month)=>iso(new Date(+m.slice(0,4),+m.slice(5)-1+i,1)).slice(0,7)
-const blank=()=>({version:1,fx:{AED:1,SGD:2.82,EGP:0.0682,USD:3.67},accounts:[],tx:[],plans:[],goals:[],settlements:[],checks:[],base:{}})
+const blank=()=>({version:1,fx:{AED:1,SGD:2.82,EGP:0.0682,USD:3.67},accounts:[],tx:[],plans:[],goals:[],settlements:[],checks:[],holdings:[],base:{},rates:[],scenario:null})
+const round2=v=>Math.round((v+Number.EPSILON)*100)/100
+const adjustment=c=>['plan surplus','plan shortfall'].includes(String(c||'').toLowerCase())
+const transfer=c=>String(c||'').toLowerCase()==='transfer'
+const savingCat=c=>['goal contribution','investment contribution'].includes(String(c||'').toLowerCase())
+function accountOf(s,id){return s.accounts.find(a=>a.id===id)}
+function txRate(s,t){
+ if(t.rate>0)return t.rate
+ const a=accountOf(s,t.account)
+ return a?s.fx[a.currency]:1
+}
+function txAed(s,t){return t.amount*txRate(s,t)}
+function activeGoal(s,category){
+ return (s.goals||[]).find(g=>!g.done&&g.name.toLowerCase()===String(category||'').toLowerCase())
+}
+function settledFinal(s,category,m){
+ const item=settlementOf(s,category,m)
+ return item&&item.final?item:null
+}
+function skipFlow(s,t){
+ if(transfer(t.category)||adjustment(t.category)||savingCat(t.category)||activeGoal(s,t.category))return true
+ const item=settledFinal(s,t.category,t.date.slice(0,7))
+ return !!(item&&t.settle!==item.id)
+}
+function defaultScenario(s){
+ const cost=planCost(s)
+ return {years:20,save:Math.max(0,round2(cost.monthlyNet)),inflation:3,returns:6,income:round2(cost.monthlyIncome),spend:Math.max(0,round2(cost.monthly)),interrupt:0,retire:15,withdraw:4}
+}
 function ready(s){
  if(!Array.isArray(s.goals))s.goals=[]
  if(!Array.isArray(s.settlements))s.settlements=[]
+ if(!Array.isArray(s.rates))s.rates=[]
+ if(!Array.isArray(s.accounts))s.accounts=[]
+ if(!Array.isArray(s.tx))s.tx=[]
+ if(!Array.isArray(s.holdings))s.holdings=[]
+ for(const a of s.accounts){
+  a.kind=a.kind==='investment'?'investment':'cash'
+  if(a.kind==='investment'){
+   if(!Number.isFinite(a.cost))a.cost=a.opening
+   if(!Number.isFinite(a.realized))a.realized=0
+  }
+ }
+ for(const t of s.tx)if(!(t.rate>0))t.rate=txRate(s,t)
+ if(!s.scenario||typeof s.scenario!=='object')s.scenario=defaultScenario(s)
  return s
 }
-const round2=v=>Math.round((v+Number.EPSILON)*100)/100
-const adjustment=c=>['plan surplus','plan shortfall'].includes(String(c||'').toLowerCase())
+function snapshotRates(s,fx=s.fx){
+ const next=ready({...s,fx:{...fx}})
+ const last=next.rates[next.rates.length-1]
+ if(!last||last.date!==today||['SGD','EGP','USD'].some(k=>last.fx[k]!==fx[k]))next.rates=[...next.rates.filter(r=>r.date!==today),{date:today,fx:{...fx}}]
+ return next
+}
+function stampTx(s,t){
+ const a=accountOf(s,t.account)
+ return {...t,rate:t.rate>0?t.rate:(a?s.fx[a.currency]:1)}
+}
 function planTotal(s,category,m=month){
  let aed=0,currency='AED',amount=0
  for(const p of s.plans)if(p.category.toLowerCase()===category.toLowerCase()&&(p.once?p.start===m:p.start<=m)){
@@ -32,8 +80,11 @@ function applySettlement(s,id,postAccount=''){
  const gap=settleGap(next,item),pay=next.accounts.find(a=>a.id===item.account)
  if(!pay)throw Error('Choose the account that paid or received this item.')
  const signed=gap.plan.aed<0?-Math.abs(item.paid):Math.abs(item.paid)
+ const posted=round2(signed*next.fx[item.currency]/next.fx[pay.currency])
  next.tx=next.tx.filter(t=>t.settle!==item.id)
- next.tx.push({account:pay.id,date:item.date,note:item.category+' payment',category:item.category,amount:round2(signed*next.fx[item.currency]/next.fx[pay.currency]),settle:item.id})
+ const match=next.tx.find(t=>!t.settle&&t.account===pay.id&&t.date.slice(0,7)===item.month&&t.category.toLowerCase()===item.category.toLowerCase()&&Math.abs(t.amount-posted)<0.02)
+ if(match)match.settle=item.id
+ else next.tx.push(stampTx(next,{account:pay.id,date:item.date,note:item.category+' payment',category:item.category,amount:posted,settle:item.id}))
  item.postAccount=''
  item.postAmount=0
  if(gap.kind!=='match'){
@@ -41,10 +92,10 @@ function applySettlement(s,id,postAccount=''){
   if(!dest)throw Error('Choose the account for the surplus or shortfall.')
   const aed=gap.kind==='surplus'?Math.abs(gap.extra):-Math.abs(gap.extra)
   if(gap.kind==='shortfall'&&dest.id!==pay.id){
-   next.tx.push({account:pay.id,date:item.date,note:item.category+' shortfall moved',category:'Plan shortfall',amount:round2(Math.abs(gap.extra)/next.fx[pay.currency]),settle:item.id})
+   next.tx.push(stampTx(next,{account:pay.id,date:item.date,note:item.category+' shortfall moved',category:'Plan shortfall',amount:round2(Math.abs(gap.extra)/next.fx[pay.currency]),settle:item.id}))
   }
   if(!(gap.kind==='shortfall'&&dest.id===pay.id)){
-   next.tx.push({account:dest.id,date:item.date,note:item.category+' '+gap.kind+' · '+item.month,category:gap.kind==='surplus'?'Plan surplus':'Plan shortfall',amount:round2(aed/next.fx[dest.currency]),settle:item.id})
+   next.tx.push(stampTx(next,{account:dest.id,date:item.date,note:item.category+' '+gap.kind+' · '+item.month,category:gap.kind==='surplus'?'Plan surplus':'Plan shortfall',amount:round2(aed/next.fx[dest.currency]),settle:item.id}))
   }
   item.postAccount=dest.id
   item.postAmount=round2(aed/next.fx[dest.currency])
@@ -75,13 +126,40 @@ function balance(s,a,date=today,exclusive=false){
  const last=checks[0]
  return s.tx.filter(t=>t.account===a.id&&t.date<=date&&(!last||t.date>last.date)).reduce((v,t)=>v+t.amount,last?last.amount:a.opening)
 }
+function cashBook(s,a){
+ return s.tx.filter(t=>t.account===a.id&&t.date<=today).reduce((v,t)=>v+t.amount,a.opening)
+}
+function holdingsOf(s,a){return (s.holdings||[]).filter(h=>h.account===a.id)}
+function holdingAed(s,h){
+ const fx=s.fx[h.currency]||s.fx.USD||1
+ return (h.shares||0)*(h.price||0)*fx
+}
+function worthAed(s,a){
+ const rows=holdingsOf(s,a)
+ if(rows.length)return cashBook(s,a)*s.fx[a.currency]+rows.reduce((v,h)=>v+holdingAed(s,h),0)
+ return balance(s,a)*s.fx[a.currency]
+}
+function markHoldings(s,quotes){
+ const next=ready(structuredClone(s))
+ const by=Object.create(null)
+ for(const quote of quotes||[])by[String(quote.symbol||'').toUpperCase()]=quote
+ for(const holding of next.holdings){
+  const quote=by[holding.ticker]
+  if(!quote||!(quote.price>0))continue
+  holding.price=quote.price
+  holding.currency=quote.currency||holding.currency||'USD'
+  holding.name=quote.name||holding.name
+  holding.exchange=quote.exchange||holding.exchange
+ }
+ return next
+}
 function report(s,count=12){
- const values=s.accounts.map(a=>balance(s,a)*s.fx[a.currency])
+ const values=s.accounts.map(a=>worthAed(s,a))
  const assets=values.reduce((v,x)=>v+Math.max(x,0),0),debt=values.reduce((v,x)=>v-Math.min(x,0),0)
  const actual=Object.create(null)
- for(const t of s.tx)if(t.date.startsWith(month)&&t.category.toLowerCase()!=='transfer'&&!adjustment(t.category)){
+ for(const t of s.tx)if(t.date.startsWith(month)&&!skipFlow(s,t)){
  const key=t.category.toLowerCase()
- actual[key]=(actual[key]||0)+t.amount*s.fx[s.accounts.find(a=>a.id===t.account).currency]
+ actual[key]=(actual[key]||0)+txAed(s,t)
  }
  let close=assets-debt
  const months=Array.from({length:count},(_,i)=>{
@@ -92,7 +170,8 @@ function report(s,count=12){
  }
  for(const g of s.goals||[])if(!g.done&&goalDue(g)===m){
  const k=g.name.toLowerCase()
- plan[k]=(plan[k]||0)-g.target*s.fx[g.currency]
+ const bought=s.tx.filter(t=>t.date.startsWith(m)&&t.category.toLowerCase()===k&&t.amount<0).reduce((v,t)=>v-txAed(s,t),0)
+ plan[k]=(plan[k]||0)-Math.max(0,g.target*s.fx[g.currency]-bought)
  }
  const rows=[...new Set([...Object.keys(plan),...Object.keys(i?{}:actual)])].map(k=>{
  const target=plan[k]||0,spent=i?0:actual[k]||0
@@ -111,12 +190,12 @@ function spend(s,from,to,category='',account=''){
  const byCat=Object.create(null),byAcc=Object.create(null),byMonth=Object.create(null),rows=[]
  let total=0
  for(const t of s.tx){
-  if(t.date<from||t.date>to||t.amount>=0||t.category.toLowerCase()==='transfer')continue
+  if(t.date<from||t.date>to||t.amount>=0||skipFlow(s,t))continue
   if(account&&t.account!==account)continue
   if(category&&t.category.toLowerCase()!==category.toLowerCase())continue
   const a=s.accounts.find(x=>x.id===t.account)
   if(!a)continue
-  const v=-t.amount*s.fx[a.currency],cat=t.category.toLowerCase(),m=t.date.slice(0,7)
+  const v=-txAed(s,t),cat=t.category.toLowerCase(),m=t.date.slice(0,7)
   total+=v
   if(!byCat[cat])byCat[cat]={k:t.category,v:0,n:0}
   byCat[cat].v+=v;byCat[cat].n++
@@ -204,7 +283,7 @@ function parseSetup(files,makeId=()=>crypto.randomUUID()){
  if(seen.activity)for(const [i,row] of seen.activity.entries()){
   const [name,date,note,amount,category,extra]=row,account=byName[(name||'').toLowerCase()]
   if(extra||!account||!validDay(date||'')||!note||!money2(amount)||!+amount||!category)throw Error('Activity row '+(i+2)+': matching account, YYYY-MM-DD date through today, description, non-zero amount and category.')
-  book.tx.push({account:account.id,date,note,amount:+amount,category:category.toLowerCase()==='transfer'?'Transfer':category})
+  book.tx.push(stampTx(book,{account:account.id,date,note,amount:+amount,category:category.toLowerCase()==='transfer'?'Transfer':category}))
  }
  if(seen.checkpoints)for(const [i,row] of seen.checkpoints.entries()){
   const [name,date,amount,extra]=row,account=byName[(name||'').toLowerCase()]
@@ -212,7 +291,7 @@ function parseSetup(files,makeId=()=>crypto.randomUUID()){
   if(book.checks.some(c=>c.account===account.id&&c.date===date))throw Error('Checkpoints row '+(i+2)+': one confirmation per account and date.')
   book.checks.push({account:account.id,date,amount:+amount})
  }
- return book
+ return ready(book)
 }
 const setupTemplates={
 'rates.csv':'currency,aed_per_unit\nAED,1\nSGD,2.82\nEGP,0.0682\nUSD,3.67\n',
@@ -228,9 +307,10 @@ function checkBackup(x){
  if(x.version!==1||Object.keys(x.fx).sort().join()!=='AED,EGP,SGD,USD'||x.fx.AED!==1||!Object.values(x.fx).every(v=>money(v)&&v>0)||!Object.values(x.base).every(money))return false
  const ids=new Set(x.accounts.map(a=>a.id)),goals=x.goals==null?[]:x.goals,settlements=x.settlements==null?[]:x.settlements
  if(!Array.isArray(goals)||!Array.isArray(settlements))return false
- return ids.size===x.accounts.length&&x.accounts.every(a=>str(a.id)&&str(a.name)&&Object.hasOwn(x.fx,a.currency)&&money(a.opening))&&
- x.tx.every(t=>ids.has(t.account)&&str(t.note)&&str(t.category)&&validDate(t.date)&&money(t.amount)&&(t.settle==null||str(t.settle)))&&
+ return ids.size===x.accounts.length&&x.accounts.every(a=>str(a.id)&&str(a.name)&&Object.hasOwn(x.fx,a.currency)&&money(a.opening)&&(a.kind==null||a.kind==='cash'||a.kind==='investment')&&(a.cost==null||money(a.cost))&&(a.realized==null||money(a.realized)))&&
+ x.tx.every(t=>ids.has(t.account)&&str(t.note)&&str(t.category)&&validDate(t.date)&&money(t.amount)&&(t.settle==null||str(t.settle))&&(t.rate==null||(money(t.rate)&&t.rate>0)))&&
  x.checks.every(c=>ids.has(c.account)&&validDate(c.date)&&money(c.amount))&&
+ (x.holdings==null||(Array.isArray(x.holdings)&&x.holdings.every(h=>str(h.id)&&ids.has(h.account)&&str(h.ticker)&&money(h.shares)&&h.shares>0&&money(h.cost)&&h.cost>=0&&(h.price==null||(money(h.price)&&h.price>=0)))))&&
  x.plans.every(p=>str(p.category)&&money(p.amount)&&Object.hasOwn(x.fx,p.currency)&&/^\d{4}-(0[1-9]|1[0-2])$/.test(p.start)&&typeof p.once==='boolean')&&
  goals.every(g=>str(g.id)&&str(g.name)&&money(g.target)&&g.target>0&&Object.hasOwn(x.fx,g.currency)&&/^\d{4}-(0[1-9]|1[0-2])$/.test(g.due)&&money(g.saved)&&g.saved>=0&&money(g.monthly)&&g.monthly>=0&&typeof g.done==='boolean'&&typeof g.note==='string'&&(g.account===''||ids.has(g.account)))&&
  settlements.every(v=>str(v.id)&&str(v.category)&&/^\d{4}-(0[1-9]|1[0-2])$/.test(v.month)&&money(v.planned)&&money(v.paid)&&v.paid>=0&&Object.hasOwn(x.fx,v.currency)&&ids.has(v.account)&&validDate(v.date)&&typeof v.final==='boolean'&&(v.postAccount===''||v.postAccount==null||ids.has(v.postAccount))&&money(v.postAmount||0))
@@ -241,9 +321,103 @@ function parse(raw,account,existing){
  const key=t=>JSON.stringify([t.account,t.date,t.note,t.amount])
  const seen=new Set(existing.map(key))
  return rows.map(([date,note,v,category,...extra],i)=>{
- if(extra.length||!category||!note||!/^\d{4}-\d\d-\d\d$/.test(date)||date>today||iso(new Date(date+'T12:00'))!==date||!/^[-+]?\d+(\.\d{1,2})?$/.test(v)||!Number.isFinite(+v)||!+v)throw Error('Check CSV row '+(i+2))
- const t={date,note,amount:+v,account,category},duplicate=seen.has(key(t))
+ if(extra.length||!note||!/^\d{4}-\d\d-\d\d$/.test(date)||date>today||iso(new Date(date+'T12:00'))!==date||!/^[-+]?\d+(\.\d{1,2})?$/.test(v)||!Number.isFinite(+v)||!+v)throw Error('Check CSV row '+(i+2))
+ const t={date,note,amount:+v,account,category:category||''},duplicate=seen.has(key(t))
  seen.add(key(t));return {t,duplicate}
  })
 }
-export {iso,today,month,shift,blank,sample,ready,balance,report,spend,planCost,goalProgress,planTotal,settlementOf,settleGap,applySettlement,csv,parseSetup,setupTemplates,parse,checkBackup,fxCodes}
+function postTransfer(s,from,to,amount,date=today,note='Transfer'){
+ const next=ready(structuredClone(s)),src=accountOf(next,from),dest=accountOf(next,to)
+ if(!src||!dest||src.id===dest.id)throw Error('Choose two different accounts.')
+ if(!(amount>0)||!validDay(date))throw Error('Enter a positive amount and a date through today.')
+ const aed=amount*next.fx[src.currency],credit=round2(aed/next.fx[dest.currency])
+ next.tx.push(stampTx(next,{account:src.id,date,note,category:'Transfer',amount:round2(-amount)}))
+ next.tx.push(stampTx(next,{account:dest.id,date,note,category:'Transfer',amount:credit}))
+ if(src.kind==='investment')applyInvestmentMove(next,src,-amount)
+ if(dest.kind==='investment')applyInvestmentMove(next,dest,credit)
+ return next
+}
+function applyInvestmentMove(s,account,amount){
+ const a=s.accounts.find(x=>x.id===account.id)
+ if(!a||a.kind!=='investment')return
+ if(amount>0){a.cost=round2((a.cost||0)+amount);return}
+ const sold=Math.abs(amount),market=Math.max(0,balance(s,a)-amount),cost=a.cost||0
+ const portion=market+sold>0?cost*sold/(market+sold):sold
+ a.realized=round2((a.realized||0)+sold-portion)
+ a.cost=round2(Math.max(0,cost-portion))
+}
+function investment(s,a){
+ const rows=holdingsOf(s,a)
+ if(rows.length){
+  const market=worthAed(s,a)
+  const cost=rows.reduce((v,h)=>v+(h.cost||0)*(s.fx[h.currency]||s.fx.USD||1),0)+cashBook(s,a)*s.fx[a.currency]
+  const realized=(a.realized||0)*s.fx[a.currency]
+  return {market,cost,unrealized:market-cost,realized,total:market-cost+realized}
+ }
+ const market=balance(s,a)*s.fx[a.currency],cost=(a.cost??a.opening)*s.fx[a.currency],realized=(a.realized||0)*s.fx[a.currency]
+ return {market,cost,unrealized:market-cost,realized,total:market-cost+realized}
+}
+function suggestCategory(s,note,amount=0){
+ const text=String(note||'').trim().toLowerCase()
+ if(!text)return amount<0?'Everyday':'Salary'
+ const past=s.tx.filter(t=>t.note.toLowerCase()===text)
+ if(past.length){
+  const counts=Object.create(null)
+  for(const t of past)counts[t.category]=(counts[t.category]||0)+1
+  return Object.entries(counts).sort((a,b)=>b[1]-a[1])[0][0]
+ }
+ const plan=s.plans.find(p=>text.includes(p.category.toLowerCase())||p.category.toLowerCase().includes(text))
+ if(plan)return plan.category
+ const goal=(s.goals||[]).find(g=>text.includes(g.name.toLowerCase()))
+ if(goal)return goal.done?goal.name:'Goal contribution'
+ if(/transfer|move|repay|card payment|top.?up/.test(text))return 'Transfer'
+ if(/salary|payroll|wage/.test(text))return 'Salary'
+ if(/rent|housing|mortgage/.test(text))return 'Housing'
+ if(/groc|market|uber|careem|lunch|dinner|coffee/.test(text))return 'Everyday'
+ if(/invest|broker|etf|stock|fund/.test(text))return 'Investment contribution'
+ return amount<0?'Everyday':'Salary'
+}
+function fillCategories(s,rows){
+ return rows.map(row=>{
+  if(row.t.category)return row
+  return {...row,t:{...row.t,category:suggestCategory(s,row.t.note,row.t.amount)},suggested:true}
+ })
+}
+function health(s){
+ const flow={income:0,spend:0,saved:0}
+ for(const t of s.tx)if(t.date.startsWith(month)&&!transfer(t.category)&&!adjustment(t.category)){
+  const v=txAed(s,t)
+  if(savingCat(t.category)||activeGoal(s,t.category))flow.saved+=Math.abs(v)
+  else if(v>0)flow.income+=v
+  else flow.spend+=-v
+ }
+ const cash=s.accounts.filter(a=>a.kind!=='investment').reduce((v,a)=>v+Math.max(0,balance(s,a)*s.fx[a.currency]),0)
+ const invested=s.accounts.filter(a=>a.kind==='investment').reduce((v,a)=>v+investment(s,a).market,0)
+ const debt=s.accounts.reduce((v,a)=>v+Math.max(0,-balance(s,a)*s.fx[a.currency]),0)
+ const monthly=Math.max(flow.spend,planCost(s).monthly,1)
+ const planned=report(s).months[0]
+ return {
+  income:flow.income,spend:flow.spend,saved:flow.saved,
+  saveRate:flow.income?flow.saved/flow.income*100:0,
+  planUse:planned.expense&&planCost(s).cost?flow.spend/planCost(s).cost*100:0,
+  emergency:cash/monthly,debtRatio:(cash+invested)?debt/(cash+invested)*100:0,
+  cash,invested,debt,net:cash+invested-debt
+ }
+}
+function projectScenario(s,input=s.scenario){
+ const years=Math.max(1,Math.min(50,Math.round(+input.years||20)))
+ const save=Math.max(0,+input.save||0),inflation=(+input.inflation||0)/100,ret=(+input.returns||0)/100
+ const income=Math.max(0,+input.income||0),spend=Math.max(0,+input.spend||0),interrupt=Math.max(0,Math.round(+input.interrupt||0))
+ const retire=Math.max(0,Math.round(+input.retire||0)),withdraw=(+input.withdraw||0)/100
+ let worth=health(s).net,rows=[]
+ for(let y=1;y<=years;y++){
+  const live=Math.pow(1+inflation,y-1)
+  const earned=y===1&&interrupt?income*Math.max(0,12-interrupt)/12:income*live
+  const spent=spend*live
+  const added=y<=retire?Math.max(save*live,earned-spent):-(worth*withdraw)
+  worth=worth*(1+ret)+added*12
+  rows.push({year:y,worth,added:added*12,earned:earned*12,spent:spent*12,retired:y>retire})
+ }
+ return {start:health(s).net,rows,retireWorth:rows[Math.min(retire,rows.length)-1]?.worth||worth}
+}
+export {iso,today,month,shift,blank,sample,ready,snapshotRates,stampTx,balance,worthAed,markHoldings,report,spend,planCost,goalProgress,planTotal,settlementOf,settleGap,applySettlement,postTransfer,investment,suggestCategory,fillCategories,health,projectScenario,csv,parseSetup,setupTemplates,parse,checkBackup,fxCodes}
