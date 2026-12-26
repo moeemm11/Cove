@@ -1,6 +1,7 @@
 import {useState} from 'react'
 import {authMessage,getAuthClient} from './auth.js'
 import logo from './assets/cove-logo.png'
+import Loader from './Loader.jsx'
 
 export default function AuthScreen({onSignedIn,onDemo}){
   const resetToken=new URLSearchParams(location.search).get('token')||''
@@ -49,6 +50,7 @@ export default function AuthScreen({onSignedIn,onDemo}){
 
   const title={signin:'Sign in',signup:'Create account',forgot:'Reset password',reset:'Choose a new password'}[view]
   return <div className="auth-shell">
+    {busy&&<Loader label="Working…"/>}
     <form className="auth-card" onSubmit={submit}>
       <div className="brand">
         <img className="mark" src={logo} alt=""/>

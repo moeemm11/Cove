@@ -6,6 +6,7 @@ import {currentSession,getAuthClient} from './auth.js'
 import AuthScreen from './AuthScreen.jsx'
 import logo from './assets/cove-logo.png'
 import {downloadWorkbook} from './excel.js'
+import Loader from './Loader.jsx'
 
 const horizons=[[3,'3 months'],[6,'6 months'],[12,'1 year'],[24,'2 years'],[36,'3 years'],[60,'5 years']]
 const pages=[
@@ -43,6 +44,7 @@ export default function App(){
   const [error,setError]=useState('')
   const [modal,setModal]=useState(null)
   const [busy,setBusy]=useState(false)
+  const busyCount=useRef(0)
   const [horizon,setHorizon]=useState(12)
   const [history,setHistory]=useState('')
   const [user,setUser]=useState(null)
@@ -108,8 +110,22 @@ export default function App(){
   const q=query.trim().toLowerCase()
   const match=(...parts)=>!q||parts.some(p=>String(p||'').toLowerCase().includes(q))
 
-  async function persist(next,close=true){
+  function beginWork(){
+    busyCount.current+=1
     setBusy(true)
+  }
+  function endWork(){
+    busyCount.current=Math.max(0,busyCount.current-1)
+    if(!busyCount.current)setBusy(false)
+  }
+  async function work(task){
+    beginWork()
+    try{return await task()}
+    finally{endWork()}
+  }
+
+  async function persist(next,close=true){
+    beginWork()
     try{
       const saved=ready(await saveBook(mode,next))
       setBook(saved)
@@ -128,23 +144,25 @@ export default function App(){
       alert(err.message||'Changes were not saved.')
       const fresh=await loadBook(mode).catch(()=>null)
       if(fresh)setBook(ready(fresh))
-    }finally{setBusy(false)}
+    }finally{endWork()}
   }
 
   async function refreshQuotes(){
     const symbols=[...new Set((book.holdings||[]).map(h=>h.ticker))]
     if(!symbols.length)return
+    beginWork()
     try{
       const quotes=await loadQuotes(symbols)
       if(quotes.errors?.length)alert(quotes.errors.join('\n'))
       await persist(markHoldings(book,quotes.quotes),false)
     }catch(err){
-      alert(err.message||'Could not refresh Nasdaq prices.')
-    }
+      alert(err.message||'Could not refresh share prices.')
+    }finally{endWork()}
   }
 
   async function refreshRates(){
     if(!book)return
+    beginWork()
     try{
       const rates=await loadRates()
       const updated=snapshotRates(book,rates.fx)
@@ -152,7 +170,7 @@ export default function App(){
       await persist(updated,false)
     }catch{
       setRateNote('Using last saved rates. Live update failed.')
-    }
+    }finally{endWork()}
   }
 
   function switchMode(){
@@ -163,19 +181,22 @@ export default function App(){
   }
 
   async function signOut(){
-    const auth=await getAuthClient()
-    await auth.signOut()
-    setUser(null)
-    localStorage.coveMode='demo'
-    setMode('demo')
-    setPage('overview')
+    beginWork()
+    try{
+      const auth=await getAuthClient()
+      await auth.signOut()
+      setUser(null)
+      localStorage.coveMode='demo'
+      setMode('demo')
+      setPage('overview')
+    }finally{endWork()}
   }
 
   const resetToken=new URLSearchParams(location.search).get('token')
-  if(!authReady)return <div className="boot">Checking sign-in…</div>
+  if(!authReady)return <div className="boot"><Loader page label="Checking sign-in…"/></div>
   if(!user&&(mode==='personal'||resetToken))return <AuthScreen onSignedIn={next=>{localStorage.coveMode='personal';setUser(next);setMode('personal')}} onDemo={()=>{localStorage.coveMode='demo';setMode('demo');history.replaceState({},'',location.pathname)}}/>
   if(error)return <div className="boot">{error}</div>
-  if(!book||!view)return <div className="boot">Loading Neon workspace…</div>
+  if(!book||!view)return <div className="boot"><Loader page label="Loading your books…"/></div>
 
   const {assets,debt,months}=view
   const now=months[0], last=months[11]
@@ -184,7 +205,8 @@ export default function App(){
   const days=new Date(+month.slice(0,4),+month.slice(5),0).getDate()-Number(today.slice(-2))+1
   const estimate=planCost(book), nextMonth=planCost(book,shift(1))
 
-  return <div className="shell">
+  return <div className="shell" aria-busy={busy}>
+    {busy&&<Loader label="Working…"/>}
     <aside>
       <div className="brand">
         <img className="mark" src={logo} alt=""/>
@@ -264,7 +286,7 @@ export default function App(){
         </Panel>
       </>}
 
-      {page==='watch'&&<WatchList book={book} cash={cash} money={money} match={match} onSave={next=>persist(next,false)}/>}
+      {page==='watch'&&<WatchList book={book} cash={cash} money={money} match={match} busy={busy} onWork={work} onSave={next=>persist(next,false)}/>}
 
       {page==='accounts'&&<>
         <Panel title="Account balances" note="Tile size follows the converted balance magnitude, including negative accounts. Investment tiles show market value. Open a tile to see its history, including planned-payment surplus or shortfall.">
@@ -278,15 +300,15 @@ export default function App(){
             ]}/>
           }}/>
         </Panel>
-        <Panel title="Nasdaq holdings" note="Enter a Nasdaq ticker and the number of shares. Cove reads the latest price from Yahoo Finance, converts it with the USD rate, and includes that value in net worth. Cash already in the brokerage account is counted separately." action={<button onClick={refreshQuotes} disabled={!(book.holdings||[]).length}>Refresh prices</button>}>
+        <Panel title="Holdings" note="Enter a US ticker from Nasdaq or NYSE and the number of shares. Cove reads the latest price, converts it with the USD rate, and includes that value in net worth. Cash already in the brokerage account is counted separately." action={<button onClick={refreshQuotes} disabled={!(book.holdings||[]).length}>Refresh prices</button>}>
           <Table heads={['Ticker','Name','Shares','Price','Value','Cost','Gain','']} rows={(book.holdings||[]).filter(h=>match(h.ticker,h.name)).map(h=>{
             const value=h.shares*(h.price||0)*(book.fx[h.currency]||book.fx.USD||1)
             const cost=(h.cost||0)*(book.fx[h.currency]||book.fx.USD||1)
             const i=book.holdings.indexOf(h)
-            return [h.ticker,h.name||h.exchange||'Nasdaq',num(h.shares),money(h.currency,h.price||0),cash(value),cash(cost),cash(value-cost),<button key={h.id} onClick={()=>removeItem('holdings',i)}>Remove</button>]
+            return [h.ticker,h.name||h.exchange||'US',num(h.shares),money(h.currency,h.price||0),cash(value),cash(cost),cash(value-cost),<button key={h.id} onClick={()=>removeItem('holdings',i)}>Remove</button>]
           })}/>
         </Panel>
-        {book.accounts.some(a=>a.kind==='investment')&&<Panel title="Investment returns" note="Market value includes live Nasdaq holdings plus any cash in the account. Unrealized return is market value minus cost. Realized return is recorded when money leaves the investment account.">
+        {book.accounts.some(a=>a.kind==='investment')&&<Panel title="Investment returns" note="Market value includes live US holdings plus any cash in the account. Unrealized return is market value minus cost. Realized return is recorded when money leaves the investment account.">
           <Table heads={['Account','Market value','Cost','Unrealized','Realized','Total return']} rows={book.accounts.filter(a=>a.kind==='investment'&&match(a.name)).map(a=>{
             const view=investment(book,a)
             return [a.name,cash(view.market),cash(view.cost),cash(view.unrealized),cash(view.realized),cash(view.total)]
@@ -635,12 +657,11 @@ function Heatmap({rows}){
     <span>{rect.row.changePct==null?'—':((rect.row.changePct>0?'+':'')+rect.row.changePct.toFixed(2)+'%')}</span>
   </article>):<p className="note">Add a holding or a watch list ticker to draw the heatmap.</p>}</div>
 }
-function WatchList({book,cash,money,match,onSave}){
+function WatchList({book,cash,money,match,busy,onWork,onSave}){
   const [scope,setScope]=useState('all')
   const [market,setMarket]=useState(null)
   const [note,setNote]=useState('Loading Finnhub…')
   const [ticker,setTicker]=useState('')
-  const [busy,setBusy]=useState(false)
   const symbols=useMemo(()=>[...new Set([...(book.holdings||[]).map(h=>h.ticker),...(book.watchlist||[]).map(w=>w.ticker)].map(item=>String(item||'').trim().toUpperCase()).filter(Boolean))],[book.holdings,book.watchlist])
   useEffect(()=>{
     let live=true
@@ -687,16 +708,17 @@ function WatchList({book,cash,money,match,onSave}){
     const symbol=ticker.trim().toUpperCase()
     if(!symbol)return
     if(watched.has(symbol))return alert('That ticker is already on the watch list.')
-    setBusy(true)
     try{
-      const data=await loadMarket([symbol])
-      const quote=data.quotes?.[0]
-      if(!quote)throw Error(data.errors?.[0]||'Could not find that ticker on Finnhub.')
-      await onSave({...book,watchlist:[...(book.watchlist||[]),{id:crypto.randomUUID(),ticker:quote.symbol,name:quote.name||symbol,industry:quote.industry||''}]})
-      setTicker('')
+      await onWork(async()=>{
+        const data=await loadMarket([symbol])
+        const quote=data.quotes?.[0]
+        if(!quote)throw Error(data.errors?.[0]||'Could not find that ticker on Finnhub.')
+        await onSave({...book,watchlist:[...(book.watchlist||[]),{id:crypto.randomUUID(),ticker:quote.symbol,name:quote.name||symbol,industry:quote.industry||''}]})
+        setTicker('')
+      })
     }catch(err){
       alert(err.message||'Could not add that ticker.')
-    }finally{setBusy(false)}
+    }
   }
   return <>
     <Panel title="Live prices" note="Cove reads Finnhub quotes for shares you hold and tickers on this watch list. Prices refresh every 30 seconds while this page is open. Held tiles are sized by market value. Colour follows the day’s percent change.">
@@ -906,7 +928,7 @@ function Editor({modal,book,busy,onClose,onSave,onReview}){
   const current=modal.index==null?{}:(modal.type==='account'?book.accounts:modal.type==='tx'?book.tx:modal.type==='plan'?book.plans:modal.type==='goal'?book.goals:book.checks)[modal.index]||{}
   const [formError,setFormError]=useState('')
   const [review,setReview]=useState(null)
-  const title={account:current.id?'Edit account':'Account',tx:modal.index==null?'Transaction':'Edit transaction',transfer:'Transfer',holding:'Nasdaq ticker',plan:modal.index==null?'Plan item':'Edit plan item',goal:current.id?'Edit goal':'Goal',pay:modal.type==='pay'&&settlementOf(book,modal.category)?'Edit payment':'Confirm payment',finalize:'Finalize payment',check:modal.account?'Update market value':'Confirm closing balance',import:'Import activity',setup:'Import setup',restore:'Restore backup',review:'Review import'}[modal.type]
+  const title={account:current.id?'Edit account':'Account',tx:modal.index==null?'Transaction':'Edit transaction',transfer:'Transfer',holding:'US ticker',plan:modal.index==null?'Plan item':'Edit plan item',goal:current.id?'Edit goal':'Goal',pay:modal.type==='pay'&&settlementOf(book,modal.category)?'Edit payment':'Confirm payment',finalize:'Finalize payment',check:modal.account?'Update market value':'Confirm closing balance',import:'Import activity',setup:'Import setup',restore:'Restore backup',review:'Review import'}[modal.type]
 
   async function submit(e){
     e.preventDefault()
@@ -943,10 +965,10 @@ function Editor({modal,book,busy,onClose,onSave,onReview}){
         return
       }
       if(modal.type==='holding'){
-        if(!data.ticker||data.shares===''||+data.shares<=0||data.cost==='')throw Error('Enter a Nasdaq ticker, the shares you own and the total cost.')
+        if(!data.ticker||data.shares===''||+data.shares<=0||data.cost==='')throw Error('Enter a US ticker, the shares you own and the total cost.')
         const quotes=await loadQuotes([data.ticker])
         const quote=quotes.quotes?.[0]
-        if(!quote)throw Error(quotes.errors?.[0]||'Could not find that Nasdaq ticker.')
+        if(!quote)throw Error(quotes.errors?.[0]||'Could not find that US ticker.')
         const next=structuredClone(ready(book))
         let account=data.account
         if(!account){
@@ -1015,7 +1037,7 @@ function Editor({modal,book,busy,onClose,onSave,onReview}){
       {modal.type==='account'&&<><label>Account name<input required name="name" defaultValue={current.name||''}/></label><label>Type<select name="kind" defaultValue={current.kind||'cash'}><option value="cash">Cash or card</option><option value="investment">Investment</option></select></label>{current.id?<p className="note">Currency · {current.currency}</p>:<label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label>}<label>Opening balance (negative for debt)<input required name="opening" type="number" step=".01" defaultValue={current.opening??0}/></label><label>Cost basis (investments)<input name="cost" type="number" step=".01" defaultValue={current.cost??current.opening??0}/></label></>}
       {modal.type==='tx'&&<TxFields book={book} current={current}/>}
       {modal.type==='transfer'&&<><label>From<select required name="from" defaultValue={book.accounts[0]?.id}>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>To<select required name="to" defaultValue={book.accounts[1]?.id}>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>Date<input required name="date" type="date" max={today} defaultValue={today}/></label><label>Description<input name="note" defaultValue="Transfer"/></label><label>Amount in the source currency<input required name="amount" type="number" step=".01" min="0.01"/></label></>}
-      {modal.type==='holding'&&<><p className="note">Use a Nasdaq symbol such as AAPL or MSFT. Cove looks up the latest price and adds the holding to net worth.</p><label>Account<select name="account" defaultValue={book.accounts.find(a=>a.kind==='investment')?.id||''}><option value="">New brokerage account</option>{book.accounts.filter(a=>a.kind==='investment').map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>Ticker<input required name="ticker" placeholder="AAPL" autoCapitalize="characters"/></label><label>Shares<input required name="shares" type="number" step="any" min="0.000001"/></label><label>Total cost in the share currency<input required name="cost" type="number" step="0.01" min="0"/></label></>}
+      {modal.type==='holding'&&<><p className="note">Use a Nasdaq or NYSE symbol such as AAPL or ACHR. Cove looks up the latest price and adds the holding to net worth.</p><label>Account<select name="account" defaultValue={book.accounts.find(a=>a.kind==='investment')?.id||''}><option value="">New brokerage account</option>{book.accounts.filter(a=>a.kind==='investment').map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>Ticker<input required name="ticker" placeholder="ACHR" autoCapitalize="characters"/></label><label>Shares<input required name="shares" type="number" step="any" min="0.000001"/></label><label>Total cost in the share currency<input required name="cost" type="number" step="0.01" min="0"/></label></>}
       {modal.type==='plan'&&<><label>Category<input required name="category" defaultValue={current.category||''}/></label><label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label><label>Amount<input required name="amount" type="number" step=".01" defaultValue={current.amount??''}/></label><label>Starting month<input required name="start" type="month" defaultValue={current.start||month}/></label><label>Frequency<select name="once" defaultValue={current.once?'yes':'no'}><option value="no">Monthly</option><option value="yes">One time</option></select></label></>}
       {modal.type==='goal'&&<><label>Goal name<input required name="name" defaultValue={current.name||''} placeholder="Purchase a car"/></label><label>Target amount<input required name="target" type="number" step=".01" min="0.01" defaultValue={current.target??''}/></label><label>Currency<select name="currency" defaultValue={current.currency||'AED'}>{Object.keys(book.fx).map(c=><option key={c}>{c}</option>)}</select></label><label>Already saved<input required name="saved" type="number" step=".01" min="0" defaultValue={current.saved??0}/></label><label>Monthly contribution<input required name="monthly" type="number" step=".01" min="0" defaultValue={current.monthly??0}/></label><label>Target month<input required name="due" type="month" defaultValue={current.due||shift(6)}/></label><label>Saved in account<select name="account" defaultValue={current.account||''}><option value="">Not linked</option>{book.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.currency}</option>)}</select></label><label>Details<textarea name="note" rows="3" defaultValue={current.note||''} placeholder="Make, model, deposit, fees…"/></label>{current.id&&<label>Status<select name="done" defaultValue={current.done?'yes':'no'}><option value="no">Active</option><option value="yes">Done</option></select></label>}</>}
       {modal.type==='pay'&&(()=>{const item=settlementOf(book,modal.category), plan=planTotal(book,modal.category);return <><p className="note">{modal.category} · planned {plan.currency} {num(Math.abs(plan.amount))}. This stays editable until you finalize.</p><label>Amount paid<input required name="paid" type="number" step=".01" min="0" defaultValue={item?.paid??''}/></label><AccountSelect book={book} value={item?.account}/><label>Date<input required name="date" type="date" max={today} defaultValue={item?.date||today}/></label></>})()}

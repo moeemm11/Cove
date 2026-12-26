@@ -219,8 +219,14 @@ class Local(SimpleHTTPRequestHandler):
         raw=(parse_qs(urlparse(self.path).query).get('symbols') or [''])[0]
         symbols=[part.strip() for part in raw.split(',') if part.strip()]
         if not symbols or len(symbols)>20:
-            return self.json_body(400,{'error':'Enter one Nasdaq ticker, or up to 20.'})
+            return self.json_body(400,{'error':'Enter one US ticker, or up to 20.'})
         try:
+            if market_ready():
+                snap=market_snapshot(symbols)
+                quotes=[{'symbol':row['symbol'],'name':row.get('name') or row['symbol'],'exchange':row.get('exchange') or 'US','currency':row.get('currency') or 'USD','price':row['price']} for row in snap.get('quotes') or []]
+                if not quotes and snap.get('errors'):
+                    raise ValueError(snap['errors'][0])
+                return self.json_body(200,{'quotes':quotes,'errors':snap.get('errors') or [],'source':'Finnhub'})
             self.json_body(200,quote_symbols(symbols))
         except Exception as err:
             self.json_body(502,{'error':str(err) or 'Live quotes unavailable'})

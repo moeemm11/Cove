@@ -35,7 +35,7 @@ export async function loadMarket(symbols=[]){
 export async function loadQuotes(symbols){
   const res=await fetch('/api/quotes?symbols='+encodeURIComponent(symbols.join(',')))
   const body=await res.json()
-  if(!res.ok)throw Error(body.error||'Could not load Nasdaq prices.')
+  if(!res.ok)throw Error(body.error||'Could not load share prices.')
   return body
 }
 
