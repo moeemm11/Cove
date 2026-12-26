@@ -14,10 +14,16 @@ button{cursor:pointer}
 .signed-in{margin:0;color:#8d8d8d;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .shell{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh;max-width:100%}
 aside,.workspace,nav,.panel,.chart-card,.scroll{min-width:0}
-aside{border-right:1px solid #1d1d1d;padding:18px 14px;display:flex;flex-direction:column;gap:18px;background:#0b0b0b}
-.brand{display:flex;gap:10px;align-items:center;padding:4px 8px}
-.mark{width:32px;height:32px;border-radius:8px;background:#000;object-fit:cover;display:block}
-.brand strong{display:block;font-size:15px}
+aside{position:sticky;top:0;height:100vh;overflow:auto;border-right:1px solid #1d1d1d;padding:18px 14px;display:flex;flex-direction:column;gap:18px;background:#0b0b0b}
+.brand{display:flex;gap:12px;align-items:center;padding:4px 8px}
+.mark{width:52px;height:52px;border-radius:12px;background:#000;object-fit:cover;display:block}
+.brand strong{display:block;font-size:20px;letter-spacing:-.03em}
+.aside-foot{margin-top:auto;display:flex;flex-direction:column;gap:8px}
+.profile{display:flex;align-items:center;gap:14px;margin-bottom:16px}
+.profile img,.profile-mark{width:56px;height:56px;border-radius:14px;object-fit:cover;background:#1a1a1a}
+.profile-mark{display:grid;place-items:center;font-size:22px;font-weight:700}
+.profile strong{display:block;font-size:18px}
+.profile small{color:#8d8d8d}
 .brand small,.top small,.kpis small,.chart-head small,.row small,nav p{color:#8d8d8d}
 .search{display:flex;align-items:center;gap:8px;background:#141414;border:1px solid #242424;border-radius:10px;padding:8px 10px;color:#8d8d8d}
 .search input{border:0;background:transparent;outline:none;width:100%;color:#f3f3f3}
@@ -27,13 +33,17 @@ nav button,.switch, .tools button,.panel header button,.dialog button,.row butto
 nav button{border:0;background:transparent;text-align:left;color:#cfcfcf;padding:9px 10px}
 nav button:hover,.switch:hover{background:#171717}
 nav button.active{background:#1c1c1c;color:#fff}
-.switch{margin-top:auto;color:#ddd}
+.switch{margin-top:0;color:#ddd}
 .workspace{padding:18px 22px 32px;min-width:0}
 .top,.tools,.banner,.chart-head,.panel header,.dialog header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .top{margin-bottom:14px}
 .top h1{margin:2px 0 0;font-size:28px;letter-spacing:-.04em}
 .tools{flex-wrap:wrap}
 .tools select,.dialog input,.dialog select{background:#141414;border:1px solid #2a2a2a;border-radius:9px;padding:8px 10px}
+.tools select.currency{width:88px;min-width:88px;max-width:88px;padding:8px 26px 8px 10px;appearance:none;background-image:linear-gradient(45deg,transparent 50%,#cfcfcf 50%),linear-gradient(135deg,#cfcfcf 50%,transparent 50%);background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%;background-size:5px 5px,5px 5px;background-repeat:no-repeat;overflow:hidden}
+.tools .icon-btn{width:37px;height:37px;padding:0;display:grid;place-items:center}
+.tools .icon-btn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tools .icon-btn[aria-pressed=true]{background:#f3f3f3;color:#111;border-color:#f3f3f3}
 .primary{background:#f3f3f3!important;color:#111!important;border-color:#f3f3f3!important}
 .banner{justify-content:flex-start;color:#9a9a9a;margin-bottom:18px}
 .kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;border-top:1px solid #1d1d1d;border-bottom:1px solid #1d1d1d;margin-bottom:22px}
@@ -92,11 +102,14 @@ nav button.active{background:#1c1c1c;color:#fff}
 .panel header button,.dialog header button{padding:6px 9px}
 .note{color:#8d8d8d;margin:0 0 12px}
 .tiles.mosaic{position:relative;width:100%;min-height:300px}
-.tiles.stack{display:flex;flex-direction:column;gap:10px;height:auto;min-height:0}
-.tiles.stack .tile{position:relative;left:auto;top:auto;width:auto;height:auto;min-height:118px}
+.tiles.stack,.tiles.grid{display:grid;gap:10px;height:auto;min-height:0}
+.tiles.stack{grid-template-columns:minmax(0,1fr)}
+.tiles.grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.tiles.stack .tile,.tiles.grid .tile{position:relative;left:auto;top:auto;width:auto;height:auto;min-height:132px}
 .tile{position:absolute;overflow:hidden;padding:14px;border:1px solid #222;border-radius:16px;background:#121212;display:flex;flex-direction:column;gap:6px;cursor:pointer;transition:transform .16s ease,border-color .16s ease,background .16s ease,opacity .16s ease}
 .tile small,.tile em,.tile span{color:#8d8d8d}
-.tile strong{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile strong{font-size:15px;font-weight:600;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.25;overflow-wrap:anywhere}
+.tile.menu strong,.tile.menu small{padding-right:34px}
 .tile b{margin-top:12px;font-size:22px;letter-spacing:-.04em}
 .tile.compact{padding:10px}
 .tile.compact b{font-size:16px}
@@ -129,7 +142,7 @@ td button{margin-left:6px;padding:5px 8px}
 .dialog .primary{margin-top:8px}
 .error{color:#ff8d8d}
 code{color:#ddd}
-@media(max-width:1400px){
+@media(max-width:1600px){
   .kpis.overview{grid-template-columns:repeat(3,minmax(0,1fr))}
   .kpis.overview b{font-size:30px}
 }
@@ -138,7 +151,8 @@ code{color:#ddd}
 }
 @media(max-width:980px){
   .shell{grid-template-columns:minmax(0,1fr)}
-  aside{border-right:0;border-bottom:1px solid #1d1d1d;padding:12px 14px;gap:12px}
+  aside{position:static;height:auto;border-right:0;border-bottom:1px solid #1d1d1d;padding:12px 14px;gap:12px}
+  .aside-foot{margin-top:0}
   nav{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:2px;-webkit-overflow-scrolling:touch}
   nav p{display:none}
   nav button{white-space:nowrap;flex:0 0 auto}
@@ -162,6 +176,7 @@ code{color:#ddd}
   .kpis b,.kpis.overview b,.chart-head strong{font-size:26px}
   .tools{width:100%}
   .tools button,.tools select{flex:1 1 auto}
+  .tools .icon-btn{flex:0 0 37px}
   .overlay{padding:10px;align-items:end}
   .dialog{width:100%;max-height:92vh}
   input,select,textarea{font-size:16px}

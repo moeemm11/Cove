@@ -132,6 +132,12 @@ async function main(){
   assert.equal(balance(setup,setup.accounts[0]),86790)
   assert.throws(()=>parseSetup([{name:'accounts.csv',text:'name,currency,opening\nCash,GBP,10'}]))
   assert.throws(()=>parseSetup([{name:'accounts.csv',text:'name,currency,opening\nCash,AED,10'},{name:'activity.csv',text:'account,date,description,amount,category\nMissing,'+today+',Lunch,-10,Everyday'}]))
+  const {bookWorkbook}=await import('./src/excel.js')
+  const xlsx=bookWorkbook(s0)
+  const text=Buffer.from(xlsx).toString('utf8')
+  assert.equal(xlsx[0],0x50)
+  assert.equal(xlsx[1],0x4b)
+  assert(text.includes('Accounts')&&text.includes('Activity')&&text.includes('Holdings'))
   console.log('Model and screen rendering tests passed')
 }
 main().catch(err=>{console.error(err);process.exitCode=1})

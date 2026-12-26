@@ -27,7 +27,7 @@ Railway deploys this as a Python app with `python3 run.py`. Set `DATABASE_URL`, 
 9. **Health** → see this month’s savings rate, spending against the plan, emergency cover, debt and net worth.
 10. **Scenarios** → project net worth with savings, inflation, returns, an income gap and a retirement withdrawal rate.
 11. **Reconcile** whenever you fall behind. Confirm each account through the end of a day. That figure supersedes earlier entries for balance calculations. A later import through that date changes category totals and the gap only. Remove and replace an incorrect checkpoint. Don't add a second expense to clear an unexplained gap. Check all paid commitments and salary are recorded before trusting the forecast.
-12. Export private JSON after each review. Neon stores the active books, and JSON backups remain unencrypted. Keep financial exports outside the project and out of Cursor prompts. Restore only trusted Cove backups. No live bank connections. Exchange rates come from a public live feed.
+12. Export an Excel workbook after each review. Neon stores the active books, and exports remain unencrypted. Keep financial exports outside the project and out of Cursor prompts. Restore only trusted Cove JSON backups. Use **Privacy** to hide amounts on screen; percentages stay visible. **Profile** shows the signed-in account. No live bank connections. Exchange rates come from a public live feed.
 
 ## Setup templates
 Download the CSV files from **Data & rates → Download templates**, or copy the files in `templates/`. Fill copies in a spreadsheet and keep the header row:

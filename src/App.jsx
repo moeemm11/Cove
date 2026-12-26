@@ -5,6 +5,7 @@ import {loadBook,loadQuotes,loadRates,saveBook} from './api.js'
 import {currentSession,getAuthClient} from './auth.js'
 import AuthScreen from './AuthScreen.jsx'
 import logo from './assets/cove-logo.png'
+import {downloadWorkbook} from './excel.js'
 
 const horizons=[[3,'3 months'],[6,'6 months'],[12,'1 year'],[24,'2 years'],[36,'3 years'],[60,'5 years']]
 const pages=[
@@ -18,7 +19,8 @@ const pages=[
   ['forecast','Forecast'],
   ['scenarios','Scenarios'],
   ['reconcile','Reconcile'],
-  ['data','Data & rates']
+  ['data','Data & rates'],
+  ['profile','Profile']
 ]
 const num=n=>Number(n).toLocaleString('en-US',{maximumFractionDigits:2})
 const label=m=>new Date(m+'-01T12:00').toLocaleDateString('en-GB',{month:'short',year:'2-digit'})
@@ -44,6 +46,7 @@ export default function App(){
   const [history,setHistory]=useState('')
   const [user,setUser]=useState(null)
   const [authReady,setAuthReady]=useState(false)
+  const [privacy,setPrivacy]=useState(localStorage.covePrivacy==='1')
 
   useEffect(()=>{
     localStorage.removeItem('cove-demo')
@@ -96,7 +99,8 @@ export default function App(){
     return()=>{live=false}
   },[mode,user,authReady])
 
-  const cash=v=>book?unit+' '+num(v/book.fx[unit]):'—'
+  const cash=v=>!book?'—':privacy?'*****':unit+' '+num(v/book.fx[unit])
+  const money=(currency,value)=>privacy?'*****':(currency?currency+' ':'')+num(value)
   const account=id=>book?.accounts.find(a=>a.id===id)
   const view=useMemo(()=>book?report(book,12):null,[book])
   const forecast=useMemo(()=>book?report(book,horizon):null,[book,horizon])
@@ -183,10 +187,7 @@ export default function App(){
     <aside>
       <div className="brand">
         <img className="mark" src={logo} alt=""/>
-        <div>
-          <strong>Cove</strong>
-          <small>Neon database</small>
-        </div>
+        <strong>Cove</strong>
       </div>
       <label className="search">
         <span>⌕</span>
@@ -196,9 +197,11 @@ export default function App(){
         <p>Books</p>
         {pages.map(([id,title])=><button key={id} className={page===id?'active':''} onClick={()=>setPage(id)}>{title}</button>)}
       </nav>
-      {user&&<p className="signed-in">{user.email}</p>}
-      {user&&<button className="switch" onClick={signOut}>Sign out</button>}
-      <button className="switch" onClick={switchMode}>{mode==='demo'?(user?'Open my finances →':'Sign in'):'View demo'}</button>
+      <div className="aside-foot">
+        {user&&<p className="signed-in">{user.email}</p>}
+        {user&&<button className="switch" onClick={signOut}>Sign out</button>}
+        <button className="switch" onClick={switchMode}>{mode==='demo'?(user?'Open my finances →':'Sign in'):'View demo'}</button>
+      </div>
     </aside>
     <div className="workspace">
       <header className="top">
@@ -207,10 +210,15 @@ export default function App(){
           <h1>{pages.find(p=>p[0]===page)[1]}</h1>
         </div>
         <div className="tools">
-          <select aria-label="Display currency" value={unit} onChange={e=>setUnit(e.target.value)}>
+          <select className="currency" aria-label="Display currency" value={unit} onChange={e=>setUnit(e.target.value)}>
             {Object.keys(book.fx).map(code=><option key={code}>{code}</option>)}
           </select>
-          <button onClick={()=>download('Cove-'+mode+'-'+today+'.json',JSON.stringify(book),'application/json')}>Export</button>
+          <button className="icon-btn" aria-pressed={privacy} aria-label={privacy?'Show amounts':'Hide amounts'} title={privacy?'Show amounts':'Hide amounts'} onClick={()=>{const next=!privacy;setPrivacy(next);localStorage.covePrivacy=next?'1':'0'}}>
+            {privacy
+              ?<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 10.6A2 2 0 0 0 12 14a2 2 0 0 0 1.4-.6"/><path d="M9.9 5.1A10.8 10.8 0 0 1 12 5c5 0 9.3 3.1 11 7-.5 1.2-1.2 2.3-2.1 3.2"/><path d="M6.1 6.1C4.2 7.4 2.7 9.1 2 12c1.7 3.9 6 7 11 7 1.4 0 2.7-.3 3.9-.7"/></svg>
+              :<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>}
+          </button>
+          <button onClick={()=>downloadWorkbook('Cove-'+mode+'-'+today+'.xlsx',book)}>Export</button>
           {page==='overview'&&<button className="primary" onClick={()=>setModal({type:'tx'})}>＋ Transaction</button>}
           {page==='accounts'&&<><button onClick={refreshQuotes} disabled={!(book.holdings||[]).length}>Refresh prices</button><button onClick={()=>setModal({type:'holding'})}>＋ Ticker</button><button onClick={()=>{const inv=book.accounts.find(a=>a.kind==='investment');inv?setModal({type:'check',account:inv.id}):alert('Add an investment account first.')}}>Update market value</button><button className="primary" onClick={()=>setModal({type:'account'})}>＋ Account</button></>}
           {page==='activity'&&<><button onClick={()=>book.accounts.length>1?setModal({type:'transfer'}):alert('Add two accounts first.')}>Transfer</button><button onClick={()=>book.accounts.length?setModal({type:'import'}):alert('Add an account first.')}>Import CSV</button><button className="primary" onClick={()=>book.accounts.length?setModal({type:'tx'}):alert('Add an account first.')}>＋ Transaction</button></>}
@@ -226,7 +234,7 @@ export default function App(){
 
       {page==='overview'&&<>
         <section className="kpis overview">
-          <article><small>Net balance · {unit}</small><b>{num((assets-debt)/book.fx[unit])}</b></article>
+          <article><small>Net balance · {unit}</small><b>{privacy?'*****':num((assets-debt)/book.fx[unit])}</b></article>
           <article><small>Assets</small><b>{cash(assets)}</b></article>
           <article><small>Liabilities</small><b>{cash(debt)}</b></article>
           <article><small>Everyday left</small><b>{flex&&flex.target<0?cash(Math.abs(left))+' '+(left<0?'over':'left'):'—'}</b></article>
@@ -240,7 +248,7 @@ export default function App(){
           <Chart months={months} cash={cash} base={book.base}/>
         </section>
         <Panel title="Accounts" action={<button onClick={()=>setPage('accounts')}>All</button>}>
-          <AccountTiles book={book} accounts={book.accounts.filter(a=>match(a.name,a.currency))} cash={cash} onOpen={()=>setPage('accounts')}/>
+          <AccountTiles book={book} accounts={book.accounts.filter(a=>match(a.name,a.currency))} cash={cash} money={money} onOpen={()=>setPage('accounts')}/>
         </Panel>
         <Panel title="Goals" action={<button onClick={()=>setPage('goals')}>All</button>}>
           <GoalCards book={book} goals={(book.goals||[]).filter(g=>!g.done&&match(g.name,g.note))} cash={cash} onOpen={()=>setPage('goals')}/>
@@ -257,7 +265,7 @@ export default function App(){
 
       {page==='accounts'&&<>
         <Panel title="Account balances" note="Tile size follows the converted balance magnitude, including negative accounts. Investment tiles show market value. Open a tile to see its history, including planned-payment surplus or shortfall.">
-          <AccountTiles book={book} accounts={book.accounts.filter(a=>match(a.name,a.currency))} cash={cash} onOpen={a=>setHistory(a.id)} actions={a=>{
+          <AccountTiles book={book} accounts={book.accounts.filter(a=>match(a.name,a.currency))} cash={cash} money={money} onOpen={a=>setHistory(a.id)} actions={a=>{
             const i=book.accounts.indexOf(a)
             return <TileMenu items={[
               {label:'History',onClick:()=>setHistory(a.id)},
@@ -272,7 +280,7 @@ export default function App(){
             const value=h.shares*(h.price||0)*(book.fx[h.currency]||book.fx.USD||1)
             const cost=(h.cost||0)*(book.fx[h.currency]||book.fx.USD||1)
             const i=book.holdings.indexOf(h)
-            return [h.ticker,h.name||h.exchange||'Nasdaq',num(h.shares),h.currency+' '+num(h.price||0),cash(value),cash(cost),cash(value-cost),<button key={h.id} onClick={()=>removeItem('holdings',i)}>Remove</button>]
+            return [h.ticker,h.name||h.exchange||'Nasdaq',num(h.shares),money(h.currency,h.price||0),cash(value),cash(cost),cash(value-cost),<button key={h.id} onClick={()=>removeItem('holdings',i)}>Remove</button>]
           })}/>
         </Panel>
         {book.accounts.some(a=>a.kind==='investment')&&<Panel title="Investment returns" note="Market value includes live Nasdaq holdings plus any cash in the account. Unrealized return is market value minus cost. Realized return is recorded when money leaves the investment account.">
@@ -281,12 +289,12 @@ export default function App(){
             return [a.name,cash(view.market),cash(view.cost),cash(view.unrealized),cash(view.realized),cash(view.total)]
           })}/>
         </Panel>}
-        {history&&<AccountHistory book={book} account={account(history)} cash={cash} onClose={()=>setHistory('')}/>}
+        {history&&<AccountHistory book={book} account={account(history)} cash={cash} money={money} onClose={()=>setHistory('')}/>}
       </>}
 
       {page==='activity'&&<Panel title="All transactions" note="Positive for income, negative for spending. Use Transfer for account moves, card repayments, goal contributions and investment funding so those amounts are not counted as spending.">
         <Table heads={['Date','Account','Description','Category','Amount','']} rows={book.tx.map((t,i)=>({t,i})).filter(({t})=>match(t.date,account(t.account)?.name,t.note,t.category)).sort((a,b)=>b.t.date.localeCompare(a.t.date)).map(({t,i})=>[
-          t.date,account(t.account)?.name,t.note,t.category,account(t.account)?.currency+' '+num(t.amount),
+          t.date,account(t.account)?.name,t.note,t.category,money(account(t.account)?.currency,t.amount),
           <span key={i}><button onClick={()=>setModal({type:'tx',index:i})}>Edit</button><button onClick={()=>removeItem('tx',i)}>Remove</button></span>
         ])}/>
       </Panel>}
@@ -319,7 +327,7 @@ export default function App(){
         <Panel title="Recurring items & one-off plans">
           <Table heads={['Category','Starts','Repeat','Amount','']} rows={book.plans.filter(p=>match(p.category,p.currency,p.start)).map(p=>{
             const i=book.plans.indexOf(p)
-            return [p.category,p.start,p.once?'Once':'Monthly',p.currency+' '+num(p.amount),<span key={i}><button onClick={()=>setModal({type:'plan',index:i})}>Edit</button><button onClick={()=>removeItem('plans',i)}>Remove</button></span>]
+            return [p.category,p.start,p.once?'Once':'Monthly',money(p.currency,p.amount),<span key={i}><button onClick={()=>setModal({type:'plan',index:i})}>Edit</button><button onClick={()=>removeItem('plans',i)}>Remove</button></span>]
           })}/>
         </Panel>
       </>}
@@ -357,7 +365,7 @@ export default function App(){
       {page==='reconcile'&&<Panel title="Balance history" note="Confirm the end-of-day balance, including all activity through that date. Earlier imports update category totals without moving the confirmed balance.">
         <Table heads={['Through','Account','Calculated','Confirmed','Gap','']} rows={book.checks.filter(c=>match(c.date,account(c.account)?.name)).map(c=>{
           const i=book.checks.indexOf(c), a=account(c.account), v=balance(book,a,c.date,true)
-          return [c.date,a.name+' · '+a.currency,num(v),num(c.amount),num(c.amount-v),<button key={i} onClick={()=>removeItem('checks',i)}>Remove</button>]
+          return [c.date,a.name+' · '+a.currency,money('',v),money('',c.amount),money('',c.amount-v),<button key={i} onClick={()=>removeItem('checks',i)}>Remove</button>]
         })}/>
       </Panel>}
 
@@ -371,10 +379,12 @@ export default function App(){
         <Panel title="Setup templates" note="Download the CSV templates, replace the example rows with your figures, then import the filled copies. Import replaces the active workspace." action={<><button onClick={()=>{for(const [name,text] of Object.entries(setupTemplates))download(name,text,'text/csv')}}>Download templates</button><button className="primary" onClick={()=>setModal({type:'setup'})}>Import setup</button></>}>
           <p className="note">Keep the header row. Store personal files outside this project.</p>
         </Panel>
-        <Panel title="Backups" note="The active workspace is loaded from Neon. Export JSON if you want a private offline copy. Restoring replaces only the active workspace." action={<button onClick={()=>setModal({type:'restore'})}>Restore JSON</button>}>
-          <p className="note">JSON backups remain unencrypted.</p>
+        <Panel title="Backups" note="The active workspace is loaded from Neon. Export downloads an Excel workbook. Restore still accepts a Cove JSON backup. Restoring replaces only the active workspace." action={<><button onClick={()=>downloadWorkbook('Cove-'+mode+'-'+today+'.xlsx',book)}>Export Excel</button><button onClick={()=>setModal({type:'restore'})}>Restore JSON</button></>}>
+          <p className="note">Excel exports and JSON backups remain unencrypted.</p>
         </Panel>
       </>}
+
+      {page==='profile'&&<Profile user={user} mode={mode} onSignIn={switchMode} onSignOut={signOut}/>}
     </div>
     {modal&&<Editor modal={modal} book={book} busy={busy} onClose={()=>setModal(null)} onSave={persist} onReview={setModal}/>}
   </div>
@@ -565,14 +575,36 @@ function GoalCards({book,goals,cash,onOpen,actions}){
     </article>
   })}</div>
 }
-function AccountHistory({book,account,cash,onClose}){
+function AccountHistory({book,account,cash,money,onClose}){
   if(!account)return null
   const rows=[
     ...book.tx.filter(t=>t.account===account.id).map(t=>({date:t.date,kind:t.note,detail:t.category,amount:t.amount})),
     ...book.checks.filter(c=>c.account===account.id).map(c=>({date:c.date,kind:'Balance confirmed',detail:'Checkpoint',amount:c.amount}))
   ].sort((a,b)=>b.date.localeCompare(a.date))
   return <Panel title={account.name+' history'} note="Payments, checkpoints, and surplus or shortfall from planned items. Surplus and shortfall lines name the plan and month." action={<button onClick={onClose}>Close</button>}>
-    <Table heads={['Date','Entry','Detail','Amount']} rows={rows.map(r=>[r.date,r.kind,r.detail,r.amount==null?'—':account.currency+' '+num(r.amount)])}/>
+    <Table heads={['Date','Entry','Detail','Amount']} rows={rows.map(r=>[r.date,r.kind,r.detail,r.amount==null?'—':money(account.currency,r.amount)])}/>
+  </Panel>
+}
+function Profile({user,mode,onSignIn,onSignOut}){
+  if(!user)return <Panel title="Profile" note="Sign in to see the account that owns your personal book.">
+    <button className="primary" onClick={onSignIn}>Sign in</button>
+  </Panel>
+  const rows=[
+    {key:'name',title:'Name',value:user.name||'—'},
+    {key:'email',title:'Email',value:user.email||'—'},
+    {key:'verified',title:'Email verified',value:user.emailVerified?'Yes':'No'},
+    {key:'workspace',title:'Workspace',value:mode==='demo'?'Demo':'Personal'},
+    {key:'created',title:'Created',value:user.createdAt?new Date(user.createdAt).toLocaleString('en-GB'):'—'}
+  ]
+  return <Panel title="Profile" note="This is the signed-in Cove account. Personal books stay tied to this login." action={<button onClick={onSignOut}>Sign out</button>}>
+    <div className="profile">
+      {user.image?<img src={user.image} alt=""/>:<span className="profile-mark">{(user.name||user.email||'C').slice(0,1).toUpperCase()}</span>}
+      <div>
+        <strong>{user.name||'Cove account'}</strong>
+        <small>{user.email}</small>
+      </div>
+    </div>
+    <Rows items={rows}/>
   </Panel>
 }
 function Panel({title,note,action,children}){
@@ -664,13 +696,13 @@ function TileMenu({items}){
     </div>,document.body)}
   </>
 }
-function AccountTiles({book,accounts,cash,onOpen,actions}){
+function AccountTiles({book,accounts,cash,money,onOpen,actions}){
   const ref=useRef(null)
   const [box,setBox]=useState(()=>({w:typeof window==='undefined'?960:Math.max(280,window.innerWidth-48),h:380}))
   useEffect(()=>{
     const el=ref.current
     if(!el)return
-    const measure=()=>setBox({w:el.clientWidth,h:Math.max(360,Math.min(560,Math.round(el.clientWidth*0.48)))})
+    const measure=()=>setBox({w:el.clientWidth,h:Math.max(360,Math.min(720,Math.max(Math.round(el.clientWidth*0.48),accounts.length*64)))})
     measure()
     const ro=new ResizeObserver(measure)
     ro.observe(el)
@@ -684,16 +716,18 @@ function AccountTiles({book,accounts,cash,onOpen,actions}){
   },[accounts,book,box])
   if(!accounts.length)return <p className="note">No entries yet.</p>
   const stacked=box.w>0&&box.w<640
-  const tiles=stacked?accounts.map(account=>({account,compact:false})):layout.map(rect=>({account:rect.account,compact:rect.w<150||rect.h<118,rect}))
-  return <div className={'tiles '+(stacked?'stack':'mosaic')} ref={ref} style={stacked?undefined:{height:box.h}}>{tiles.map(item=>{
+  const cramped=!stacked&&layout.some(rect=>rect.w<200||rect.h<136)
+  const cards=stacked||cramped
+  const tiles=cards?accounts.map(account=>({account,compact:false})):layout.map(rect=>({account:rect.account,compact:rect.w<150||rect.h<118,rect}))
+  return <div className={'tiles '+(cards?(stacked?'stack':'grid'):'mosaic')} ref={ref} style={cards?undefined:{height:box.h}}>{tiles.map(item=>{
     const a=item.account, native=(book.holdings||[]).some(h=>h.account===a.id)?worthAed(book,a)/book.fx[a.currency]:balance(book,a), compact=item.compact
     const style=item.rect?{left:item.rect.x+5,top:item.rect.y+5,width:Math.max(0,item.rect.w-10),height:Math.max(0,item.rect.h-10)}:undefined
-    return <article className={'tile'+(native<0?' debt':'')+(compact?' compact':'')} key={a.id} tabIndex={0} style={style} onClick={()=>onOpen?.(a)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onOpen?.(a)}}}>
+    return <article className={'tile'+(native<0?' debt':'')+(compact?' compact':'')+(actions?' menu':'')} key={a.id} tabIndex={0} style={style} onClick={()=>onOpen?.(a)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onOpen?.(a)}}}>
       <small>{a.currency}{a.kind==='investment'?' · investment':native<0?' · liability':' · asset'}</small>
-      <strong>{a.name}</strong>
-      <b>{a.currency} {num(native)}</b>
+      <strong title={a.name}>{a.name}</strong>
+      <b>{money(a.currency,native)}</b>
       <span>{cash(native*book.fx[a.currency])}</span>
-      {!compact&&a.kind==='investment'?<em>Return {cash(investment(book,a).total)}</em>:!compact&&<em>Opening {a.currency} {num(a.opening)}</em>}
+      {!compact&&a.kind==='investment'?<em>Return {cash(investment(book,a).total)}</em>:!compact&&<em>Opening {money(a.currency,a.opening)}</em>}
       {actions?.(a)}
     </article>
   })}</div>
