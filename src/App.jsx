@@ -666,7 +666,7 @@ function TileMenu({items}){
 }
 function AccountTiles({book,accounts,cash,onOpen,actions}){
   const ref=useRef(null)
-  const [box,setBox]=useState({w:960,h:380})
+  const [box,setBox]=useState(()=>({w:typeof window==='undefined'?960:Math.max(280,window.innerWidth-48),h:380}))
   useEffect(()=>{
     const el=ref.current
     if(!el)return
@@ -683,9 +683,12 @@ function AccountTiles({book,accounts,cash,onOpen,actions}){
     return squarify(items,0,0,box.w,box.h)
   },[accounts,book,box])
   if(!accounts.length)return <p className="note">No entries yet.</p>
-  return <div className="tiles mosaic" ref={ref} style={{height:box.h}}>{layout.map(rect=>{
-    const a=rect.account, native=(book.holdings||[]).some(h=>h.account===a.id)?worthAed(book,a)/book.fx[a.currency]:balance(book,a), compact=rect.w<150||rect.h<118
-    return <article className={'tile'+(native<0?' debt':'')+(compact?' compact':'')} key={a.id} tabIndex={0} style={{left:rect.x+5,top:rect.y+5,width:Math.max(0,rect.w-10),height:Math.max(0,rect.h-10)}} onClick={()=>onOpen?.(a)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onOpen?.(a)}}}>
+  const stacked=box.w>0&&box.w<640
+  const tiles=stacked?accounts.map(account=>({account,compact:false})):layout.map(rect=>({account:rect.account,compact:rect.w<150||rect.h<118,rect}))
+  return <div className={'tiles '+(stacked?'stack':'mosaic')} ref={ref} style={stacked?undefined:{height:box.h}}>{tiles.map(item=>{
+    const a=item.account, native=(book.holdings||[]).some(h=>h.account===a.id)?worthAed(book,a)/book.fx[a.currency]:balance(book,a), compact=item.compact
+    const style=item.rect?{left:item.rect.x+5,top:item.rect.y+5,width:Math.max(0,item.rect.w-10),height:Math.max(0,item.rect.h-10)}:undefined
+    return <article className={'tile'+(native<0?' debt':'')+(compact?' compact':'')} key={a.id} tabIndex={0} style={style} onClick={()=>onOpen?.(a)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onOpen?.(a)}}}>
       <small>{a.currency}{a.kind==='investment'?' · investment':native<0?' · liability':' · asset'}</small>
       <strong>{a.name}</strong>
       <b>{a.currency} {num(native)}</b>
@@ -702,21 +705,33 @@ function Table({heads,rows}){
   return <div className="scroll"><table><thead><tr>{heads.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.length?rows.map((row,i)=><tr key={i}>{row.map((cell,j)=><td key={j}>{cell}</td>)}</tr>):<tr><td colSpan={heads.length}>No entries yet.</td></tr>}</tbody></table></div>
 }
 function Chart({months,cash,base={}}){
+  const wrap=useRef(null)
   const [hover,setHover]=useState(null)
+  const [wide,setWide]=useState(true)
   const values=months.map(r=>r.close), min=Math.min(...values), span=Math.max(...values)-min||1
   const step=months.length>1?642/(months.length-1):0
   const points=values.map((v,i)=>[24+i*step,150-110*(v-min)/span])
-  const labelEvery=months.length<=12?1:Math.ceil(months.length/8)
+  const labelEvery=months.length<=(wide?12:4)?(wide?1:2):Math.ceil(months.length/(wide?8:4))
   const active=hover==null?null:months[hover]
+  useEffect(()=>{
+    const el=wrap.current
+    if(!el)return
+    const measure=()=>setWide(el.clientWidth>=640)
+    measure()
+    const ro=new ResizeObserver(measure)
+    ro.observe(el)
+    return()=>ro.disconnect()
+  },[])
   function nearest(e){
+    const point=e.touches?.[0]||e.changedTouches?.[0]||e
     const box=e.currentTarget.getBoundingClientRect()
-    const x=(e.clientX-box.left)/box.width*690
+    const x=(point.clientX-box.left)/box.width*690
     let best=0,dist=Infinity
     points.forEach((p,i)=>{const d=Math.abs(p[0]-x);if(d<dist){dist=d;best=i}})
     setHover(best)
   }
-  return <div className="chart-wrap" onMouseLeave={()=>setHover(null)}>
-    <svg className="chart" viewBox="0 0 690 190" role="img" aria-label="Projected month-end balances" onMouseMove={nearest}>
+  return <div className="chart-wrap" ref={wrap} onMouseLeave={()=>setHover(null)}>
+    <svg className="chart" viewBox="0 0 690 190" role="img" aria-label="Projected month-end balances" onMouseMove={nearest} onClick={nearest} onTouchStart={nearest}>
       {[30,85,140].map(y=><path key={y} d={'M16 '+y+'h658'} />)}
       <polyline points={points.map(p=>p.join(',')).join(' ')} />
       {points.map(([x,y],i)=><g key={months[i].m}>
