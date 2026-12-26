@@ -93,9 +93,13 @@ nav button.active{background:#1c1c1c;color:#fff}
 .tile.debt b{color:#ffb4b4}
 .tiles:hover .tile,.tiles:focus-within .tile{opacity:.48}
 .tiles .tile:hover,.tiles .tile:focus-visible{opacity:1;transform:translateY(-3px);border-color:#3d3d3d;background:#181818;outline:none}
-.tile-actions{display:flex;gap:6px;margin-top:8px;opacity:0;transform:translateY(4px);transition:opacity .16s ease,transform .16s ease}
-.tile:hover .tile-actions,.tile:focus-within .tile-actions{opacity:1;transform:none}
-.tile-actions button{padding:5px 8px}
+.tile-more{position:absolute;top:8px;right:8px;width:28px;height:28px;padding:0;border:1px solid #2a2a2a;border-radius:8px;background:#1a1a1a;color:#f3f3f3;font-size:18px;line-height:1;opacity:0;transition:opacity .16s ease}
+.tile:hover .tile-more,.tile:focus-within .tile-more,.tile-more[aria-expanded=true]{opacity:1}
+.tile-more:hover,.tile-more[aria-expanded=true]{border-color:#3d3d3d;background:#222}
+.tile-menu{position:fixed;z-index:30;min-width:148px;padding:6px;border:1px solid #2f2f2f;border-radius:12px;background:#161616;display:flex;flex-direction:column;gap:2px;box-shadow:0 12px 28px #0008}
+.tile-menu button{border:0;background:transparent;text-align:left;padding:8px 10px;border-radius:8px;color:#f3f3f3}
+.tile-menu button:hover{background:#222}
+.tile-menu button.danger{color:#ffb4b4}
 .rows{display:flex;flex-direction:column}
 .row{padding:12px 0;border-bottom:1px solid #1a1a1a}
 .row:last-child{border-bottom:0}

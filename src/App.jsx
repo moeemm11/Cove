@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
+import {createPortal} from 'react-dom'
 import {applySettlement,balance,checkBackup,goalProgress,iso,month,parse,parseSetup,planCost,planTotal,ready,report,settleGap,settlementOf,setupTemplates,shift,spend,today} from '../model.js'
 import {loadBook,loadRates,saveBook} from './api.js'
 
@@ -202,7 +203,11 @@ export default function App(){
         <Panel title="Account balances" note="Tile size follows the converted balance magnitude, including negative accounts. Open a tile to see its history, including planned-payment surplus or shortfall.">
           <AccountTiles book={book} accounts={book.accounts.filter(a=>match(a.name,a.currency))} cash={cash} onOpen={a=>setHistory(a.id)} actions={a=>{
             const i=book.accounts.indexOf(a)
-            return <span className="tile-actions"><button onClick={e=>{e.stopPropagation();setHistory(a.id)}}>History</button><button onClick={e=>{e.stopPropagation();setModal({type:'account',index:i})}}>Edit</button><button onClick={e=>{e.stopPropagation();removeItem('accounts',i)}}>Remove</button></span>
+            return <TileMenu items={[
+              {label:'History',onClick:()=>setHistory(a.id)},
+              {label:'Edit',onClick:()=>setModal({type:'account',index:i})},
+              {label:'Remove',onClick:()=>removeItem('accounts',i),danger:true}
+            ]}/>
           }}/>
         </Panel>
         {history&&<AccountHistory book={book} account={account(history)} cash={cash} onClose={()=>setHistory('')}/>}
@@ -483,6 +488,42 @@ function squarify(items,x,y,w,h){
   }
   if(row.length)flush()
   return placed
+}
+function TileMenu({items}){
+  const btn=useRef(null)
+  const [open,setOpen]=useState(false)
+  const [pos,setPos]=useState({top:0,left:0})
+  useEffect(()=>{
+    if(!open)return
+    const close=e=>{if(!e.target.closest?.('.tile-menu')&&e.target!==btn.current)setOpen(false)}
+    const onKey=e=>{if(e.key==='Escape')setOpen(false)}
+    const hide=()=>setOpen(false)
+    document.addEventListener('mousedown',close)
+    document.addEventListener('keydown',onKey)
+    window.addEventListener('resize',hide)
+    window.addEventListener('scroll',hide,true)
+    return()=>{
+      document.removeEventListener('mousedown',close)
+      document.removeEventListener('keydown',onKey)
+      window.removeEventListener('resize',hide)
+      window.removeEventListener('scroll',hide,true)
+    }
+  },[open])
+  function toggle(e){
+    e.stopPropagation()
+    const box=btn.current.getBoundingClientRect()
+    const width=148, height=items.length*36+12
+    const left=Math.max(8,Math.min(box.right-width,window.innerWidth-width-8))
+    const top=box.bottom+6+height>window.innerHeight-8?Math.max(8,box.top-height-6):box.bottom+6
+    setPos({top,left})
+    setOpen(v=>!v)
+  }
+  return <>
+    <button ref={btn} type="button" className="tile-more" aria-label="Account options" aria-expanded={open} aria-haspopup="menu" onClick={toggle}>⋯</button>
+    {open&&createPortal(<div className="tile-menu" role="menu" style={{top:pos.top,left:pos.left}} onClick={e=>e.stopPropagation()}>
+      {items.map(item=><button key={item.label} type="button" role="menuitem" className={item.danger?'danger':''} onClick={e=>{e.stopPropagation();setOpen(false);item.onClick()}}>{item.label}</button>)}
+    </div>,document.body)}
+  </>
 }
 function AccountTiles({book,accounts,cash,onOpen,actions}){
   const ref=useRef(null)
