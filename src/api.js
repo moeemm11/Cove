@@ -24,6 +24,14 @@ export async function saveBook(mode,book){
   return body
 }
 
+export async function loadMarket(symbols=[]){
+  const query=symbols.length?'?symbols='+encodeURIComponent(symbols.join(',')):''
+  const res=await fetch('/api/market'+query)
+  const body=await res.json()
+  if(!res.ok)throw Error(body.error||'Could not load Finnhub prices.')
+  return body
+}
+
 export async function loadQuotes(symbols){
   const res=await fetch('/api/quotes?symbols='+encodeURIComponent(symbols.join(',')))
   const body=await res.json()

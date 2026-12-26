@@ -6,6 +6,7 @@ from urllib.request import Request,urlopen
 import json,os,subprocess,webbrowser
 from auth import auth_base,bearer_user
 from db import ensure_schema,load_book,load_env,read_json,save_book
+from market import market_ready,market_snapshot
 from quotes import quote_symbols
 from rates import live_rates,ssl_context
 ROOT=Path(__file__).parent
@@ -91,6 +92,8 @@ class Local(SimpleHTTPRequestHandler):
             return self.handle_rates()
         if path=='/api/quotes':
             return self.handle_quotes()
+        if path=='/api/market':
+            return self.handle_market()
         if path.startswith('/api/auth/'):
             return self.proxy_auth()
         target=DIST/('index.html' if path=='/' else path.lstrip('/'))
@@ -195,6 +198,21 @@ class Local(SimpleHTTPRequestHandler):
             self.json_body(200,live_rates())
         except Exception as err:
             self.json_body(502,{'error':str(err) or 'Live rates unavailable'})
+    def handle_market(self):
+        if self.command!='GET':
+            return self.send_error(405)
+        raw=(parse_qs(urlparse(self.path).query).get('symbols') or [''])[0]
+        symbols=[part.strip() for part in raw.split(',') if part.strip()]
+        if not symbols:
+            return self.json_body(200,{'configured':market_ready(),'source':'Finnhub'})
+        if len(symbols)>30:
+            return self.json_body(400,{'error':'Enter up to 30 tickers.'})
+        if not market_ready():
+            return self.json_body(503,{'configured':False,'error':'Finnhub is not configured. Add FINNHUB_API_KEY.'})
+        try:
+            self.json_body(200,market_snapshot(symbols))
+        except Exception as err:
+            self.json_body(502,{'error':str(err) or 'Live Finnhub prices unavailable'})
     def handle_quotes(self):
         if self.command!='GET':
             return self.send_error(405)

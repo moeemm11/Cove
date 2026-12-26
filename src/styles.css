@@ -101,6 +101,20 @@ nav button.active{background:#1c1c1c;color:#fff}
 .panel h2,.dialog h2{margin:0;font-size:15px;font-weight:600}
 .panel header button,.dialog header button{padding:6px 9px}
 .note{color:#8d8d8d;margin:0 0 12px}
+.watch-add{display:flex;gap:8px;margin:0 0 12px}
+.watch-add input{flex:1;min-width:0;background:#141414;border:1px solid #2a2a2a;border-radius:9px;padding:8px 10px}
+.scope{display:flex;flex-wrap:wrap;gap:8px}
+.scope button{border:1px solid #2a2a2a;background:#141414;border-radius:9px;padding:6px 9px;color:#cfcfcf}
+.scope button.active{background:#f3f3f3;color:#111;border-color:#f3f3f3}
+.heatmap{position:relative;width:100%;margin-top:4px}
+.heat{position:absolute;overflow:hidden;border-radius:12px;padding:10px;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;color:#f7f7f7}
+.heat strong{font-size:14px}
+.heat span{font-size:12px;color:#f3f3f3}
+.industry{margin:0 0 18px}
+.industry header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px}
+.industry h3{margin:0;font-size:14px}
+.industry .up{color:#7dcea0}
+.industry .down{color:#ffb4b4}
 .tiles.mosaic{position:relative;width:100%;min-height:300px}
 .tiles.stack,.tiles.grid{display:grid;gap:10px;height:auto;min-height:0}
 .tiles.stack{grid-template-columns:minmax(0,1fr)}

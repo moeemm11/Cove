@@ -1,7 +1,7 @@
 const iso=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
 const today=iso(new Date()), month=today.slice(0,7)
 const shift=(i,m=month)=>iso(new Date(+m.slice(0,4),+m.slice(5)-1+i,1)).slice(0,7)
-const blank=()=>({version:1,fx:{AED:1,SGD:2.82,EGP:0.0682,USD:3.67},accounts:[],tx:[],plans:[],goals:[],settlements:[],checks:[],holdings:[],base:{},rates:[],scenario:null})
+const blank=()=>({version:1,fx:{AED:1,SGD:2.82,EGP:0.0682,USD:3.67},accounts:[],tx:[],plans:[],goals:[],settlements:[],checks:[],holdings:[],watchlist:[],base:{},rates:[],scenario:null})
 const round2=v=>Math.round((v+Number.EPSILON)*100)/100
 const adjustment=c=>['plan surplus','plan shortfall'].includes(String(c||'').toLowerCase())
 const transfer=c=>String(c||'').toLowerCase()==='transfer'
@@ -36,6 +36,7 @@ function ready(s){
  if(!Array.isArray(s.accounts))s.accounts=[]
  if(!Array.isArray(s.tx))s.tx=[]
  if(!Array.isArray(s.holdings))s.holdings=[]
+ if(!Array.isArray(s.watchlist))s.watchlist=[]
  for(const a of s.accounts){
   a.kind=a.kind==='investment'?'investment':'cash'
   if(a.kind==='investment'){
@@ -311,6 +312,7 @@ function checkBackup(x){
  x.tx.every(t=>ids.has(t.account)&&str(t.note)&&str(t.category)&&validDate(t.date)&&money(t.amount)&&(t.settle==null||str(t.settle))&&(t.rate==null||(money(t.rate)&&t.rate>0)))&&
  x.checks.every(c=>ids.has(c.account)&&validDate(c.date)&&money(c.amount))&&
  (x.holdings==null||(Array.isArray(x.holdings)&&x.holdings.every(h=>str(h.id)&&ids.has(h.account)&&str(h.ticker)&&money(h.shares)&&h.shares>0&&money(h.cost)&&h.cost>=0&&(h.price==null||(money(h.price)&&h.price>=0)))))&&
+ (x.watchlist==null||(Array.isArray(x.watchlist)&&x.watchlist.every(w=>str(w.id)&&str(w.ticker)&&(w.name==null||typeof w.name==='string')&&(w.industry==null||typeof w.industry==='string'))))&&
  x.plans.every(p=>str(p.category)&&money(p.amount)&&Object.hasOwn(x.fx,p.currency)&&/^\d{4}-(0[1-9]|1[0-2])$/.test(p.start)&&typeof p.once==='boolean')&&
  goals.every(g=>str(g.id)&&str(g.name)&&money(g.target)&&g.target>0&&Object.hasOwn(x.fx,g.currency)&&/^\d{4}-(0[1-9]|1[0-2])$/.test(g.due)&&money(g.saved)&&g.saved>=0&&money(g.monthly)&&g.monthly>=0&&typeof g.done==='boolean'&&typeof g.note==='string'&&(g.account===''||ids.has(g.account)))&&
  settlements.every(v=>str(v.id)&&str(v.category)&&/^\d{4}-(0[1-9]|1[0-2])$/.test(v.month)&&money(v.planned)&&money(v.paid)&&v.paid>=0&&Object.hasOwn(x.fx,v.currency)&&ids.has(v.account)&&validDate(v.date)&&typeof v.final==='boolean'&&(v.postAccount===''||v.postAccount==null||ids.has(v.postAccount))&&money(v.postAmount||0))

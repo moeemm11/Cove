@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {createPortal} from 'react-dom'
 import {applySettlement,balance,checkBackup,fillCategories,goalProgress,health,investment,iso,markHoldings,month,parse,parseSetup,planCost,planTotal,postTransfer,projectScenario,ready,report,settleGap,settlementOf,setupTemplates,shift,snapshotRates,spend,stampTx,suggestCategory,today,worthAed} from '../model.js'
-import {loadBook,loadQuotes,loadRates,saveBook} from './api.js'
+import {loadBook,loadMarket,loadQuotes,loadRates,saveBook} from './api.js'
 import {currentSession,getAuthClient} from './auth.js'
 import AuthScreen from './AuthScreen.jsx'
 import logo from './assets/cove-logo.png'
@@ -12,6 +12,7 @@ const pages=[
   ['overview','Overview'],
   ['health','Health'],
   ['accounts','Accounts'],
+  ['watch','Watch list'],
   ['activity','Activity'],
   ['analytics','Analytics'],
   ['plan','Monthly plan'],
@@ -262,6 +263,8 @@ export default function App(){
           ]}/>
         </Panel>
       </>}
+
+      {page==='watch'&&<WatchList book={book} cash={cash} money={money} match={match} onSave={next=>persist(next,false)}/>}
 
       {page==='accounts'&&<>
         <Panel title="Account balances" note="Tile size follows the converted balance magnitude, including negative accounts. Investment tiles show market value. Open a tile to see its history, including planned-payment surplus or shortfall.">
@@ -606,6 +609,120 @@ function Profile({user,mode,onSignIn,onSignOut}){
     </div>
     <Rows items={rows}/>
   </Panel>
+}
+function heatColor(pct){
+  if(pct==null||pct==='')return '#1c1c1c'
+  const t=Math.max(-1,Math.min(1,Number(pct)/3))
+  return t>=0?'rgba(46,160,110,'+(0.2+t*0.62)+')':'rgba(196,72,72,'+(0.2+(-t)*0.62)+')'
+}
+function Heatmap({rows}){
+  const ref=useRef(null)
+  const [box,setBox]=useState({w:0,h:360})
+  useEffect(()=>{
+    const el=ref.current
+    if(!el)return
+    const measure=()=>setBox({w:el.clientWidth,h:el.clientWidth<640?280:380})
+    measure()
+    const ro=new ResizeObserver(measure)
+    ro.observe(el)
+    return()=>ro.disconnect()
+  },[rows.length])
+  const held=rows.filter(row=>row.held&&row.value>0)
+  const fallback=held.length?held.reduce((sum,row)=>sum+row.value,0)/held.length:1
+  const layout=useMemo(()=>squarify(rows.map(row=>({row,value:row.held&&row.value>0?row.value:fallback})).sort((a,b)=>b.value-a.value),0,0,box.w,box.h),[rows,box,fallback])
+  return <div className="heatmap" ref={ref} style={{height:rows.length?box.h:'auto'}}>{rows.length?layout.map(rect=><article key={rect.row.ticker} className="heat" title={rect.row.name} style={{left:rect.x+3,top:rect.y+3,width:Math.max(0,rect.w-6),height:Math.max(0,rect.h-6),background:heatColor(rect.row.changePct)}}>
+    <strong>{rect.row.ticker}</strong>
+    <span>{rect.row.changePct==null?'—':((rect.row.changePct>0?'+':'')+rect.row.changePct.toFixed(2)+'%')}</span>
+  </article>):<p className="note">Add a holding or a watch list ticker to draw the heatmap.</p>}</div>
+}
+function WatchList({book,cash,money,match,onSave}){
+  const [scope,setScope]=useState('all')
+  const [market,setMarket]=useState(null)
+  const [note,setNote]=useState('Loading Finnhub…')
+  const [ticker,setTicker]=useState('')
+  const [busy,setBusy]=useState(false)
+  const symbols=useMemo(()=>[...new Set([...(book.holdings||[]).map(h=>h.ticker),...(book.watchlist||[]).map(w=>w.ticker)].map(item=>String(item||'').trim().toUpperCase()).filter(Boolean))],[book.holdings,book.watchlist])
+  useEffect(()=>{
+    let live=true
+    async function tick(){
+      try{
+        const data=symbols.length?await loadMarket(symbols):await loadMarket()
+        if(!live)return
+        setMarket(data)
+        setNote(data.configured===false?'Add FINNHUB_API_KEY to .env.local, then restart Cove.':data.updated?('Finnhub · updated '+new Date(data.updated*1000).toLocaleTimeString()):'Finnhub is ready. Add a ticker to start tracking.')
+      }catch(err){
+        if(live)setNote(err.message||'Finnhub prices unavailable')
+      }
+    }
+    tick()
+    const id=setInterval(()=>{if(!document.hidden)tick()},30000)
+    return()=>{live=false;clearInterval(id)}
+  },[symbols.join(',')])
+  const quotes=Object.fromEntries((market?.quotes||[]).map(item=>[item.symbol,item]))
+  const held={}
+  for(const holding of book.holdings||[]){
+    const key=String(holding.ticker||'').toUpperCase()
+    held[key]=held[key]||{shares:0,cost:0,currency:holding.currency||'USD',name:holding.name||''}
+    held[key].shares+=holding.shares
+    held[key].cost+=holding.cost||0
+    held[key].name=held[key].name||holding.name||''
+  }
+  const watched=new Set((book.watchlist||[]).map(item=>String(item.ticker||'').toUpperCase()))
+  const rows=[...new Set([...Object.keys(held),...watched])].map(symbol=>{
+    const quote=quotes[symbol]||{}
+    const item=(book.watchlist||[]).find(entry=>String(entry.ticker||'').toUpperCase()===symbol)||{}
+    const hold=held[symbol]
+    const currency=quote.currency||hold?.currency||'USD'
+    const price=quote.price||0
+    return {ticker:symbol,name:quote.name||item.name||hold?.name||symbol,industry:quote.industry||item.industry||'Uncategorized',held:!!hold,watched:watched.has(symbol),shares:hold?.shares||0,price,change:quote.change,changePct:quote.changePct,high:quote.high,low:quote.low,currency,value:hold?hold.shares*price*(book.fx[currency]||book.fx.USD||1):0,id:item.id}
+  }).filter(row=>(scope==='all'||(scope==='held'?row.held:row.watched))&&match(row.ticker,row.name,row.industry))
+  const groups=[]
+  for(const row of rows){
+    let group=groups.find(item=>item.industry===row.industry)
+    if(!group)groups.push(group={industry:row.industry,rows:[]})
+    group.rows.push(row)
+  }
+  async function addTicker(e){
+    e.preventDefault()
+    const symbol=ticker.trim().toUpperCase()
+    if(!symbol)return
+    if(watched.has(symbol))return alert('That ticker is already on the watch list.')
+    setBusy(true)
+    try{
+      const data=await loadMarket([symbol])
+      const quote=data.quotes?.[0]
+      if(!quote)throw Error(data.errors?.[0]||'Could not find that ticker on Finnhub.')
+      await onSave({...book,watchlist:[...(book.watchlist||[]),{id:crypto.randomUUID(),ticker:quote.symbol,name:quote.name||symbol,industry:quote.industry||''}]})
+      setTicker('')
+    }catch(err){
+      alert(err.message||'Could not add that ticker.')
+    }finally{setBusy(false)}
+  }
+  return <>
+    <Panel title="Live prices" note="Cove reads Finnhub quotes for shares you hold and tickers on this watch list. Prices refresh every 30 seconds while this page is open. Held tiles are sized by market value. Colour follows the day’s percent change.">
+      <p className="note">{note}{market?.errors?.length?' · '+market.errors.join(' · '):''}</p>
+      <form className="watch-add" onSubmit={addTicker}>
+        <input value={ticker} onChange={e=>setTicker(e.target.value)} placeholder="AAPL" autoCapitalize="characters" aria-label="Watch list ticker"/>
+        <button className="primary" disabled={busy}>Add ticker</button>
+      </form>
+      <div className="scope">
+        {[['all','All'],['held','Holdings'],['watch','Watch list']].map(([id,title])=><button key={id} className={scope===id?'active':''} onClick={()=>setScope(id)}>{title}</button>)}
+      </div>
+    </Panel>
+    <Panel title="Heat map" note="Green is up on the day. Red is down. A stronger colour means a larger move.">
+      <Heatmap rows={rows}/>
+    </Panel>
+    <Panel title="Industries" note="Finnhub groups each company by industry. The industry figure is the average daily move of the tickers shown.">
+      {groups.length?groups.map(group=>{
+        const moves=group.rows.map(row=>row.changePct).filter(v=>v!=null)
+        const avg=moves.length?moves.reduce((sum,v)=>sum+v,0)/moves.length:null
+        return <section className="industry" key={group.industry}>
+          <header><h3>{group.industry}</h3><b className={avg>0?'up':avg<0?'down':''}>{avg==null?'—':((avg>0?'+':'')+avg.toFixed(2)+'%')}</b></header>
+          <Table heads={['Ticker','Name','Last','Day','Shares','Value','']} rows={group.rows.map(row=>[row.ticker,row.name,row.price?money(row.currency,row.price):'—',row.changePct==null?'—':((row.changePct>0?'+':'')+row.changePct.toFixed(2)+'%'),row.held?num(row.shares):'—',row.held?cash(row.value):'—',row.watched?<button key={row.ticker} onClick={()=>onSave({...book,watchlist:(book.watchlist||[]).filter(item=>item.id!==row.id)})}>Remove</button>:''])}/>
+        </section>
+      }):<p className="note">No tickers yet. Add a US symbol, or record shares on Accounts.</p>}
+    </Panel>
+  </>
 }
 function Panel({title,note,action,children}){
   return <section className="panel">

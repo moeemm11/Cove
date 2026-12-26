@@ -76,6 +76,7 @@ export function bookWorkbook(book){
     {name:'Plans',rows:[['Category','Currency','Amount','Start','Repeat'],...book.plans.map(p=>[p.category,p.currency,p.amount,p.start,p.once?'Once':'Monthly'])]},
     {name:'Goals',rows:[['Name','Currency','Target','Saved','Monthly','Due','Done','Note'],...(book.goals||[]).map(g=>[g.name,g.currency,g.target,g.saved,g.monthly,g.due,g.done?'Yes':'No',g.note||''])]},
     {name:'Holdings',rows:[['Account','Ticker','Name','Shares','Price','Currency','Cost'],...(book.holdings||[]).map(h=>[accountName(book,h.account),h.ticker,h.name||'',h.shares,h.price||'',h.currency||'',h.cost||0])]},
+    {name:'Watchlist',rows:[['Ticker','Name','Industry'],...(book.watchlist||[]).map(w=>[w.ticker,w.name||'',w.industry||''])]},
     {name:'Checkpoints',rows:[['Date','Account','Amount'],...book.checks.map(c=>[c.date,accountName(book,c.account),c.amount])]},
     {name:'Rates',rows:[['Currency','AED per unit'],...Object.entries(book.fx||{})]}
   ])

@@ -34,12 +34,14 @@ def ensure_schema():
             cur.execute((ROOT/'db'/'users.sql').read_text())
             cur.execute((ROOT/'db'/'improve.sql').read_text())
             cur.execute((ROOT/'db'/'holdings.sql').read_text())
+            cur.execute((ROOT/'db'/'watchlist.sql').read_text())
             conn.commit()
             return
         cur.execute((ROOT/'db'/'schema.sql').read_text())
         cur.execute((ROOT/'db'/'users.sql').read_text())
         cur.execute((ROOT/'db'/'improve.sql').read_text())
         cur.execute((ROOT/'db'/'holdings.sql').read_text())
+        cur.execute((ROOT/'db'/'watchlist.sql').read_text())
         conn.commit()
 
 def money(value):
@@ -75,7 +77,7 @@ def load_book(mode,user_id=None,seed=False):
         row=cur.fetchone()
         if not row:
             raise ValueError('Workspace is missing')
-        book={'version':row['version'],'fx':{},'accounts':[],'tx':[],'plans':[],'goals':[],'settlements':[],'checks':[],'holdings':[],'base':{},'rates':[],'scenario':row['scenario']}
+        book={'version':row['version'],'fx':{},'accounts':[],'tx':[],'plans':[],'goals':[],'settlements':[],'checks':[],'holdings':[],'watchlist':[],'base':{},'rates':[],'scenario':row['scenario']}
         cur.execute('SELECT currency,aed_per_unit FROM fx_rates WHERE workspace_id=%s',(workspace,))
         for rate in cur.fetchall():
             book['fx'][rate['currency']]=money(rate['aed_per_unit'])
@@ -106,6 +108,9 @@ def load_book(mode,user_id=None,seed=False):
         cur.execute('SELECT id,account_id,ticker,shares,cost,price,currency,name,exchange FROM holdings WHERE workspace_id=%s ORDER BY ticker',(workspace,))
         for holding in cur.fetchall():
             book['holdings'].append({'id':holding['id'],'account':holding['account_id'],'ticker':holding['ticker'],'shares':money(holding['shares']),'cost':money(holding['cost']),'price':money(holding['price'] or 0),'currency':holding['currency'] or 'USD','name':holding['name'] or '','exchange':holding['exchange'] or ''})
+        cur.execute('SELECT id,ticker,name,industry FROM watchlist WHERE workspace_id=%s ORDER BY ticker',(workspace,))
+        for item in cur.fetchall():
+            book['watchlist'].append({'id':item['id'],'ticker':item['ticker'],'name':item['name'] or '','industry':item['industry'] or ''})
         cur.execute('SELECT account_id,date,amount FROM checkpoints WHERE workspace_id=%s ORDER BY date',(workspace,))
         for check in cur.fetchall():
             book['checks'].append({'account':check['account_id'],'date':check['date'].isoformat(),'amount':money(check['amount'])})
@@ -141,6 +146,7 @@ def save_book(mode,book,user_id=None,seed=False):
         cur.execute('DELETE FROM goals WHERE workspace_id=%s',(workspace,))
         cur.execute('DELETE FROM settlements WHERE workspace_id=%s',(workspace,))
         cur.execute('DELETE FROM holdings WHERE workspace_id=%s',(workspace,))
+        cur.execute('DELETE FROM watchlist WHERE workspace_id=%s',(workspace,))
         cur.execute('DELETE FROM accounts WHERE workspace_id=%s',(workspace,))
         cur.execute('DELETE FROM fx_rates WHERE workspace_id=%s',(workspace,))
         for currency in FX:
@@ -176,6 +182,13 @@ def save_book(mode,book,user_id=None,seed=False):
             if not ticker or shares<=0:
                 raise ValueError('Enter a ticker and a positive share count.')
             cur.execute('INSERT INTO holdings (id,workspace_id,account_id,ticker,shares,cost,price,currency,name,exchange) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(holding.get('id') or ticker,workspace,holding['account'],ticker,shares,holding.get('cost') or 0,holding.get('price') or 0,holding.get('currency') or 'USD',holding.get('name') or '',holding.get('exchange') or ''))
+        seen=set()
+        for item in book.get('watchlist') or []:
+            ticker=str(item.get('ticker') or '').strip().upper()
+            if not ticker or ticker in seen:
+                raise ValueError('Enter a watch list ticker.')
+            seen.add(ticker)
+            cur.execute('INSERT INTO watchlist (id,workspace_id,ticker,name,industry) VALUES (%s,%s,%s,%s,%s)',(item.get('id') or ticker,workspace,ticker,item.get('name') or '',item.get('industry') or ''))
         for check in book.get('checks') or []:
             if check.get('account') not in ids:
                 raise ValueError('Checkpoint account is missing')

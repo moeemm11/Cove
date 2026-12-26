@@ -137,7 +137,12 @@ async function main(){
   const text=Buffer.from(xlsx).toString('utf8')
   assert.equal(xlsx[0],0x50)
   assert.equal(xlsx[1],0x4b)
-  assert(text.includes('Accounts')&&text.includes('Activity')&&text.includes('Holdings'))
+  assert(text.includes('Accounts')&&text.includes('Activity')&&text.includes('Holdings')&&text.includes('Watchlist'))
+  const watched=ready(blank())
+  watched.accounts.push({name:'Cash',currency:'AED',opening:1000,id:'cash'})
+  watched.watchlist.push({id:'w1',ticker:'AAPL',name:'Apple Inc',industry:'Technology'})
+  assert(checkBackup(watched))
+  assert.equal(ready(blank()).watchlist.length,0)
   console.log('Model and screen rendering tests passed')
 }
 main().catch(err=>{console.error(err);process.exitCode=1})
