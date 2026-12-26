@@ -1,0 +1,10 @@
+*.csv
+*.json
+!templates/*.csv
+!package.json
+!package-lock.json
+.env*
+__pycache__/
+.neon
+node_modules/
+.DS_Store

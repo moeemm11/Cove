@@ -1,0 +1,7 @@
+category,amount,currency,start,repeat
+Salary,24000.00,AED,2026-12,monthly
+Family,-3000.00,AED,2026-12,monthly
+Housing,-5400.00,AED,2026-12,monthly
+Everyday,-3800.00,AED,2026-12,monthly
+Flights,-2600.00,AED,2027-02,once
+Home deposit,-300000.00,EGP,2027-06,once

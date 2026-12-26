@@ -1,0 +1,6 @@
+account,date,description,amount,category
+EXAMPLE Everyday,2026-12-01,Payroll,24000.00,Salary
+EXAMPLE Everyday,2026-12-01,Rent,-5400.00,Housing
+EXAMPLE Everyday,2026-12-01,Family support,-3000.00,Family
+EXAMPLE Everyday,2026-12-01,Groceries,-810.00,Everyday
+EXAMPLE Credit card,2026-12-01,Dinner,-235.00,Everyday

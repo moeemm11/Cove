@@ -1,0 +1,6 @@
+name,currency,opening
+EXAMPLE Everyday,AED,55
+EXAMPLE Singapore savings,SGD,18000
+EXAMPLE Egypt savings,EGP,9
+EXAMPLE Credit card,AED,-2100
+EXAMPLE Cash,AED,0
