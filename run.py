@@ -2,13 +2,18 @@ from http.server import SimpleHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs,urlparse
 import json,os,webbrowser
-from db import load_book,load_env,read_json,save_book
+from db import ensure_schema,load_book,load_env,read_json,save_book
 os.chdir(Path(__file__).parent)
 load_env()
+PORT=int(os.environ.get('PORT') or 8765)
+HOST='0.0.0.0' if os.environ.get('PORT') else '127.0.0.1'
+DEPLOYED=bool(os.environ.get('PORT'))
 STATIC=('/','/index.html','/style.css','/app.js','/model.js')
 class Local(SimpleHTTPRequestHandler):
+    def host_ok(self):
+        return True if DEPLOYED else self.headers.get('Host')==f'127.0.0.1:{PORT}'
     def send_head(self):
-        if self.headers.get('Host')!='127.0.0.1:8765':
+        if not self.host_ok():
             return self.send_error(404)
         path=urlparse(self.path).path
         if path=='/api/book':
@@ -17,7 +22,7 @@ class Local(SimpleHTTPRequestHandler):
             return self.send_error(404)
         return super().send_head()
     def do_PUT(self):
-        if self.headers.get('Host')!='127.0.0.1:8765' or urlparse(self.path).path!='/api/book':
+        if not self.host_ok() or urlparse(self.path).path!='/api/book':
             return self.send_error(404)
         self.handle_book()
     def handle_book(self):
@@ -45,8 +50,9 @@ class Local(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'")
         super().end_headers()
-server=ThreadingHTTPServer(('127.0.0.1',8765),Local)
-url='http://127.0.0.1:8765'
-print(url,flush=True)
-if __name__ == '__main__' and not os.getenv('COVE_HEADLESS'): webbrowser.open(url)
+ensure_schema()
+server=ThreadingHTTPServer((HOST,PORT),Local)
+url=f'http://127.0.0.1:{PORT}'
+print(url if not DEPLOYED else f'listening on {HOST}:{PORT}',flush=True)
+if __name__ == '__main__' and not DEPLOYED and not os.getenv('COVE_HEADLESS'): webbrowser.open(url)
 server.serve_forever()

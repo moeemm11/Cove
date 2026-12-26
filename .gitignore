@@ -3,6 +3,8 @@
 !templates/*.csv
 !package.json
 !package-lock.json
+!railpack.json
+!railway.json
 .env*
 __pycache__/
 .neon

@@ -25,6 +25,14 @@ def connect():
         raise RuntimeError('DATABASE_URL is missing. Run neon env pull.')
     return psycopg2.connect(url)
 
+def ensure_schema():
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.workspaces')")
+        if cur.fetchone()[0]:
+            return
+        cur.execute((ROOT/'db'/'schema.sql').read_text())
+        conn.commit()
+
 def money(value):
     return float(value)
 

@@ -5,6 +5,8 @@ Open this extracted folder in Cursor. In Terminal → New Terminal run:
 
 Windows users can run py run.py. Python 3.9+ and the `psycopg2` package are required. The app reads `DATABASE_URL` from `.env.local`. If the browser doesn't open, visit http://127.0.0.1:8765/ while the command runs. Stop with Ctrl+C. Reload after midnight.
 
+Railway deploys this as a Python app with `python3 run.py`. Set `DATABASE_URL` in the Railway service variables to the Neon connection string.
+
 ## Your first session
 1. Explore the fictional demo, then select **Open my finances**. Each workspace is stored in Neon. The personal workspace currently holds synthetic TEST records for checking the database connection.
 2. **Data & rates** → update the illustrative rates in AED per one foreign unit. The top selector changes display currency. All reports use current manual rates, including past activity. Saved forecast baselines stay in AED.
